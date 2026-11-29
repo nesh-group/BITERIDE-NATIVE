@@ -75,6 +75,13 @@ jobs:
           sed -i "s/window.NESH_BUILD_NUMBER = [0-9]*;/window.NESH_BUILD_NUMBER = ${PARTNER_BUILD};/" www/partner.html
           grep -q "window.NESH_BUILD_NUMBER = ${DRIVER_BUILD};" www/driver.html || { echo "::error::could not bake driver build number"; exit 1; }
           grep -q "window.NESH_BUILD_NUMBER = ${PARTNER_BUILD};" www/partner.html || { echo "::error::could not bake partner build number"; exit 1; }
+          for f in www/*.html; do
+            case "$(basename "$f")" in driver.html|partner.html) continue;; esac
+            if grep -q "window.NESH_BUILD_NUMBER = [0-9]*;" "$f"; then
+              sed -i "s/window.NESH_BUILD_NUMBER = [0-9]*;/window.NESH_BUILD_NUMBER = ${PARTNER_BUILD};/" "$f"
+              echo "baked partner build into $f"
+            fi
+          done
           node dp-ota-inject.js www
 
       - name: Build bundle and publish to dp-production (R2)
