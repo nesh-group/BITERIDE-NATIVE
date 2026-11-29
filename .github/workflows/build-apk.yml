@@ -492,6 +492,33 @@ jobs:
               print('patched', path)
           PYEOF
 
+      # The black strip at the top of the screen is Android's status bar. Make it white
+      # with dark icons (clock, battery, signal) so it blends into the app.
+      # To use green instead: STATUS_BG=#16A34A and STATUS_LIGHT=false.
+      - name: White status bar
+        env:
+          STATUS_BG: '#FFFFFF'
+          STATUS_LIGHT: 'true'
+        run: |
+          python3 - << 'PYEOF'
+          import re, glob, os, json
+          bg = os.environ['STATUS_BG']; light = os.environ['STATUS_LIGHT']
+          items = ('\n        <item name="android:statusBarColor">' + bg + '</item>'
+                   '\n        <item name="android:windowLightStatusBar">' + light + '</item>'
+                   '\n        <item name="android:windowBackground">' + bg + '</item>')
+          for path in glob.glob('android/app/src/main/res/values*/styles.xml'):
+              s = open(path).read()
+              m = re.search(r'<style name="AppTheme\.NoActionBar"[^>]*>.*?</style>', s, re.S)
+              if not m or 'android:statusBarColor' in m.group(0):
+                  print('skip', path); continue
+              block = m.group(0).replace('</style>', items.lstrip('\n') .join(['','']) if False else items + '\n    </style>', 1)
+              open(path, 'w').write(s.replace(m.group(0), block))
+              print('patched', path)
+          cfg = json.load(open('capacitor.config.json'))
+          cfg['backgroundColor'] = bg
+          json.dump(cfg, open('capacitor.config.json', 'w'), indent=2)
+          PYEOF
+
       - name: Add Firebase config to the Android project
         # google-services.json must be the one Firebase generates for the
         # com.yourcompany.neshapp package (see note at the top of this file).
