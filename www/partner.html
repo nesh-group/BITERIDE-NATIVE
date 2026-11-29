@@ -2756,8 +2756,11 @@
         <span id="op-ns-image-st" class="op-note" style="margin:0;"></span>
       </div>
       <img id="op-ns-image-prev" style="display:none;max-width:140px;max-height:140px;border-radius:6px;margin:0 0 8px;border:1px solid #b7d3be;">
-      <p class="op-note" style="margin:0 0 4px;">Time (IST)</p>
+      <p class="op-note" style="margin:0 0 4px;">Time (IST) for this message</p>
       <input type="time" id="op-ns-time" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
+      <button type="button" class="op-btn" style="width:auto;padding:8px 14px;font-size:.85rem;margin:0 0 8px;" onclick="opNsQueueAdd()">➕ Add this message to the list</button>
+      <p class="op-note" style="margin:0 0 4px;">Each message above has its own text, photo and time. Add as many as you like (morning, noon, night), then press Save. Repeat / customers / important below apply to all of them.</p>
+      <div id="op-ns-queue" style="margin-bottom:8px;"></div>
       <p class="op-note" style="margin:0 0 4px;">Repeat</p>
       <select id="op-ns-repeat" onchange="opNsRepeatChanged()" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;"><option value="daily">Every day</option><option value="days">Chosen weekdays</option><option value="once">One date only</option></select>
       <div id="op-ns-days-wrap" style="display:none;margin-bottom:8px;color:#15803d;font-size:.85rem;">
@@ -4683,6 +4686,9 @@
   // Newest build that was pushed FOR this app (written by build-apk.yml: driverBuild / partnerBuild),
   // so a push aimed at the other app never shows a banner / blocking screen here.
   var BUILD_FIELD = 'partnerBuild';
+  // The UPDATE banner only appears after YOU allow it: set appConfig/latestVersion/allowPartnerBuild
+  // to the build number you want to release (a forced update ignores this switch).
+  var ALLOW_FIELD = 'allowPartnerBuild';
   var lastCheckAt = 0;
 
   // Never block a restaurant while a NEW ORDER popup is waiting for accept/reject:
@@ -4829,6 +4835,8 @@
       // installed here was pushed with the force flag (so skipping a forced
       // build can never sneak past it).
       var forced = FORCE_ALWAYS || (parseInt(v[FORCE_FIELD], 10) || 0) > currentBuild;
+      var allowedBuild = parseInt(v[ALLOW_FIELD], 10);
+      if (!forced && !(Number.isFinite(allowedBuild) && allowedBuild >= relevantBuild)) return;
       if (forced && !isBusyNow()) {
         showForceUpdate(v.apkUrl, v.name || '');
       } else {
@@ -10944,6 +10952,25 @@ function opLoadVisitors(dayKey) {
 const OP_NS_DAYN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const OP_NS_KINDN = { usual: 'Usual-time', reengage: 'Re-engage', broadcast: 'Timed' };
 let opNsSched = [], opNsTpl = [], opNsEditId = null;
+let opNsQueue = [];
+function opNsQueueRender() {
+  const box = opNsEl('op-ns-queue'); if (!box) return;
+  box.innerHTML = opNsQueue.map((q, i) => '<div style="border:1px solid #b7d3be;background:#f0fdf4;padding:8px;margin-bottom:6px;border-radius:6px;">'
+    + '<b style="color:#15803d;">⏰ ' + escapeHtml(q.send_time) + ' · ' + escapeHtml(q.title) + '</b>' + opNsThumb(q.image_url)
+    + '<div style="font-size:.85rem;color:#1f2937;margin:4px 0;">' + escapeHtml(q.body) + '</div>'
+    + '<a href="#" onclick="opNsQueueDel(' + i + ');return false;" style="color:#b91c1c;font-size:.85rem;">✕ Remove</a></div>').join('');
+}
+function opNsQueueDel(i) { opNsQueue.splice(i, 1); opNsQueueRender(); }
+function opNsQueueAdd() {
+  const title = opNsEl('op-ns-title').value.trim(), body = opNsEl('op-ns-body').value.trim(), time = opNsEl('op-ns-time').value;
+  if (!title || !body) return opNsStatus('Enter a title and a message.', false);
+  if (!time) return opNsStatus('Pick the time.', false);
+  opNsQueue.push({ title, body, image_url: opNsEl('op-ns-image').value.trim(), send_time: time });
+  opNsQueue.sort((a, b) => a.send_time < b.send_time ? -1 : 1);
+  ['op-ns-title', 'op-ns-body', 'op-ns-image', 'op-ns-time'].forEach(id => { opNsEl(id).value = ''; });
+  opNsPrev('op-ns-image', 'op-ns-image-prev'); opNsEl('op-ns-image-st').textContent = '';
+  opNsQueueRender(); opNsStatus('Added. Add the next message, or press Save.');
+}
 function opNsEl(id) { return document.getElementById(id); }
 function opNsStatus(t, ok) { const el = opNsEl('op-ns-status'); if (!el) return; el.textContent = t || ''; el.style.color = ok === false ? '#b91c1c' : '#15803d'; }
 function opNsDigits(id) { return String(id).replace(/\D/g, ''); }
@@ -11027,7 +11054,7 @@ function opNsRepeatChanged() {
   opNsEl('op-ns-date-wrap').style.display = v === 'once' ? 'block' : 'none';
 }
 function opNsFormReset() {
-  opNsEditId = null;
+  opNsEditId = null; opNsQueue = []; opNsQueueRender();
   ['op-ns-title', 'op-ns-body', 'op-ns-image', 'op-ns-time', 'op-ns-date'].forEach(id => { opNsEl(id).value = ''; });
   opNsEl('op-ns-repeat').value = 'daily';
   document.querySelectorAll('.op-ns-day').forEach(c => { c.checked = false; });
@@ -11122,12 +11149,16 @@ async function opNsDelTpl(id) {
   try { await opNsApi('DELETE', '/templates/' + id); await opNsLoad(); } catch (e) { opNsStatus(e.message, false); }
 }
 async function opNsSaveSched() {
-  const title = opNsEl('op-ns-title').value.trim(), body = opNsEl('op-ns-body').value.trim(), time = opNsEl('op-ns-time').value;
-  if (!title || !body) return opNsStatus('Enter a title and a message.', false);
-  if (!time) return opNsStatus('Pick the time.', false);
+  const items = opNsQueue.slice();
+  const t0 = opNsEl('op-ns-title').value.trim(), b0 = opNsEl('op-ns-body').value.trim(), tm0 = opNsEl('op-ns-time').value;
+  if (t0 || b0 || tm0 || !items.length) {            // a message still in the form is saved too
+    if (!t0 || !b0) return opNsStatus('Enter a title and a message.', false);
+    if (!tm0) return opNsStatus('Pick the time.', false);
+    items.push({ title: t0, body: b0, image_url: opNsEl('op-ns-image').value.trim(), send_time: tm0 });
+  }
   const rep = opNsEl('op-ns-repeat').value;
   const zs = opNsCurZones();
-  const p = { title, body, image_url: opNsEl('op-ns-image').value.trim(), send_time: time, important: opNsEl('op-ns-important').checked, zones: zs === 'all' ? 'all' : zs.join(',') };
+  const p = { important: opNsEl('op-ns-important').checked, zones: zs === 'all' ? 'all' : zs.join(',') };
   if (rep === 'once') {
     const d = opNsEl('op-ns-date').value; if (!d) return opNsStatus('Pick the date.', false);
     p.once_date = d; p.days = 'daily';
@@ -11139,11 +11170,17 @@ async function opNsSaveSched() {
       p.days = ds.join(',');
     } else p.days = 'daily';
   }
+  // One server row per message: each row is claimed once per day, so each time sends exactly ONE push.
+  let done = 0;
   try {
-    if (opNsEditId) await opNsApi('PUT', '/schedules/' + opNsEditId, p);
-    else await opNsApi('POST', '/schedules', Object.assign({ enabled: true }, p));
-    opNsEditId = null; opNsFormReset(); await opNsLoad(); opNsStatus('Saved ✓');
-  } catch (e) { opNsStatus(e.message, false); }
+    for (let i = 0; i < items.length; i++) {
+      const q = Object.assign({}, p, items[i]);
+      if (i === 0 && opNsEditId) await opNsApi('PUT', '/schedules/' + opNsEditId, q);
+      else await opNsApi('POST', '/schedules', Object.assign({ enabled: true }, q));
+      done++;
+    }
+    opNsEditId = null; opNsFormReset(); await opNsLoad(); opNsStatus('Saved ✓ (' + done + ' message' + (done > 1 ? 's' : '') + ')');
+  } catch (e) { opNsStatus('Saved ' + done + ' of ' + items.length + ', then: ' + e.message, false); }
 }
 function opNsEdit(id) {
   const s = opNsSched.find(x => opNsDigits(x.id) === id); if (!s) return;
