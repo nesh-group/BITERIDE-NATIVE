@@ -457,10 +457,40 @@ jobs:
           PYEOF
           fi
 
-      - name: Generate app icon from resources/icon.png
+      # Icon + splash come from the resources/ folder in the repo:
+      #   icon.png, icon-foreground.png, icon-background.png, splash.png, splash-dark.png
+      #   splash_logo.png (Android 12+ system splash logo, transparent)
+      - name: Generate app icon + splash from resources/
         run: |
           npm install -D @capacitor/assets --legacy-peer-deps
-          npx capacitor-assets generate --android
+          npx capacitor-assets generate --android \
+            --iconBackgroundColor '#FEC406' --iconBackgroundColorDark '#FEC406' \
+            --splashBackgroundColor '#FFFFFF' --splashBackgroundColorDark '#FFFFFF'
+
+      # Android 12+ ignores the splash.png and shows its own splash (app icon on a
+      # dark/default background). This makes it white with the NESH Partners logo.
+      - name: White + green Android 12 splash theme
+        run: |
+          mkdir -p android/app/src/main/res/drawable-nodpi
+          cp resources/splash_logo.png android/app/src/main/res/drawable-nodpi/splash_logo.png
+          python3 - << 'PYEOF'
+          import re, glob
+          for path in glob.glob('android/app/src/main/res/values*/styles.xml'):
+              s = open(path).read()
+              m = re.search(r'<style name="AppTheme\.NoActionBarLaunch"[^>]*>.*?</style>', s, re.S)
+              if not m or 'Theme.SplashScreen' not in m.group(0):
+                  print('skip', path); continue
+              post = re.search(r'name="postSplashScreenTheme">([^<]+)<', m.group(0))
+              post = post.group(1) if post else '@style/AppTheme.NoActionBar'
+              block = ('<style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n'
+                       '        <item name="windowSplashScreenBackground">#FFFFFF</item>\n'
+                       '        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_logo</item>\n'
+                       '        <item name="postSplashScreenTheme">' + post + '</item>\n'
+                       '        <item name="android:background">@drawable/splash</item>\n'
+                       '    </style>')
+              open(path, 'w').write(s.replace(m.group(0), block))
+              print('patched', path)
+          PYEOF
 
       - name: Add Firebase config to the Android project
         # google-services.json must be the one Firebase generates for the
