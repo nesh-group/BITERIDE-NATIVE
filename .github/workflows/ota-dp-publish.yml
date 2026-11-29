@@ -1,10 +1,16 @@
 name: Publish Driver/Partner OTA to dp-test
 
-# Manual only. Publishes the CURRENT www/ as a live-update bundle to the TEST channel
+# Automatic on push to www/ (and manual). Publishes the CURRENT www/ as a live-update bundle to the TEST channel
 # (R2 folder dp-test/). Only phones listed in OTA_DP_TEST_DEVICE_IDS on the server get it.
 # It does NOT build an APK, does NOT create a GitHub Release and does NOT write to
 # Firebase appConfig, so no UPDATE banner appears for web-only changes.
 on:
+  # AUTOMATIC to TEST only: every push to main that changes www/ goes to the test phones.
+  # Check it there, then publish to everyone with the production workflow (manual, type YES).
+  push:
+    branches: [main]
+    paths:
+      - 'www/**'
   workflow_dispatch:
 
 env:

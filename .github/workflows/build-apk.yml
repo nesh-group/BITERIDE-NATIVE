@@ -216,7 +216,10 @@ jobs:
               updateUrl: 'https://api.neshapp.in/ota/dp/update?g=' + process.env.NATIVE_GEN,
               statsUrl: '',
               channelUrl: '',
-              directUpdate: false,
+              // 'onLaunch' = on every cold start the new bundle is downloaded and applied right away
+              // (during the animated splash in index.html) instead of waiting for the NEXT open.
+              // Only cold starts - never while the app is running, so orders are not interrupted.
+              directUpdate: 'onLaunch',
               appReadyTimeout: 20000,
               resetWhenUpdate: true,
               autoDeleteFailed: true,
