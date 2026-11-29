@@ -2666,7 +2666,7 @@
       <h2>Forced Update</h2>
     </div>
     <div class="op-section-body">
-      <p class="op-note">Turn ON to block app versions older than the latest build for that app. Turn OFF to make updates optional again. Driver and Partner are controlled separately.</p>
+      <p class="op-note">Turn ON to block app versions older than the latest build for that app. Turn OFF to make updates optional again. The optional UPDATE banner shows only after you press "Make update available", and only to users on an older version. Driver and Partner are controlled separately.</p>
       <div style="border:1px solid #cfe6d5;padding:16px;margin-bottom:14px;background:#f8fcf8;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <h3 style="margin:0;color:#14532d;font-size:1rem;">🚗 Driver App</h3>
@@ -2675,6 +2675,9 @@
         <p id="op-force-driver-build" class="op-note" style="margin:8px 0;">Latest Driver build: —</p>
         <button type="button" class="op-btn op-btn-push" onclick="opSetForceUpdate('driver',true)">🔒 Force Driver Update ON</button>
         <button type="button" class="op-btn" onclick="opSetForceUpdate('driver',false)">Turn OFF</button>
+        <p id="op-allow-driver-state" class="op-note" style="margin:12px 0 6px;">Optional update banner: —</p>
+        <button type="button" class="op-btn op-btn-push" onclick="opSetUpdateAvailable('driver',true)">📢 Make Driver update available</button>
+        <button type="button" class="op-btn" onclick="opSetUpdateAvailable('driver',false)">Hide banner</button>
       </div>
       <div style="border:1px solid #cfe6d5;padding:16px;margin-bottom:14px;background:#f8fcf8;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -2684,6 +2687,9 @@
         <p id="op-force-partner-build" class="op-note" style="margin:8px 0;">Latest Partner build: —</p>
         <button type="button" class="op-btn op-btn-push" onclick="opSetForceUpdate('partner',true)">🔒 Force Partner Update ON</button>
         <button type="button" class="op-btn" onclick="opSetForceUpdate('partner',false)">Turn OFF</button>
+        <p id="op-allow-partner-state" class="op-note" style="margin:12px 0 6px;">Optional update banner: —</p>
+        <button type="button" class="op-btn op-btn-push" onclick="opSetUpdateAvailable('partner',true)">📢 Make Partner update available</button>
+        <button type="button" class="op-btn" onclick="opSetUpdateAvailable('partner',false)">Hide banner</button>
       </div>
       <button type="button" class="op-btn" onclick="opLoadForceUpdateSettings()">↻ Refresh Status</button>
       <p class="op-note" id="op-force-update-status" style="margin-top:10px;">Loading update settings…</p>
@@ -4820,12 +4826,34 @@
     document.body.appendChild(ov);
   }
 
+  // Real APK build number, read from the native app (versionName is 1.0.<run number>).
+  // An old OTA bundle can carry an OLDER baked NESH_BUILD_NUMBER than the APK that is
+  // installed; using the larger of the two stops a freshly updated app being forced again.
+  function getNativeBuild(cb) {
+    try {
+      var U = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorUpdater;
+      if (U && U.getBuiltinVersion) {
+        U.getBuiltinVersion().then(function (r) {
+          var m = String((r && r.version) || '').match(/(\d+)\s*$/);
+          cb(m ? parseInt(m[1], 10) : 0);
+        }).catch(function () { cb(0); });
+        return;
+      }
+    } catch (e) {}
+    cb(0);
+  }
+
   function checkForUpdate() {
+    if (!window.Capacitor) return;
+    getNativeBuild(function (nb) { checkForUpdateInner(nb); });
+  }
+
+  function checkForUpdateInner(nativeBuild) {
     // Only makes sense inside the native app, not a plain browser tab.
     if (!window.Capacitor) return;
     if (!window.fb || !window.fb.db) { setTimeout(checkForUpdate, 1500); return; }
     lastCheckAt = Date.now();
-    var currentBuild = parseInt(window.NESH_BUILD_NUMBER, 10) || 0;
+    var currentBuild = Math.max(parseInt(window.NESH_BUILD_NUMBER, 10) || 0, nativeBuild || 0);
     var db = window.fb.db, ref = window.fb.ref, get = window.fb.get;
     get(ref(db, 'appConfig/latestVersion')).then(function (snap) {
       var v = snap.val();
@@ -10788,7 +10816,45 @@ function opRenderForceUpdateSettings(v) {
       state.style.color = forceBuild > 0 ? '#b91c1c' : '#15803d';
     }
     if (info) info.textContent = 'Latest ' + cap + ' build: ' + (build || 'Not published yet');
+    const allowEl = document.getElementById('op-allow-' + app + '-state');
+    if (allowEl) {
+      const allowBuild = opForceInt(v['allow' + cap + 'Build'], 0);
+      const on = allowBuild > 0 && allowBuild >= build && build > 0;
+      allowEl.textContent = on
+        ? ('Optional update banner: AVAILABLE (build ' + allowBuild + ') - shown only to users on an older build')
+        : 'Optional update banner: HIDDEN - nobody sees it';
+      allowEl.style.color = on ? '#15803d' : '#64748b';
+    }
   });
+}
+
+async function opSetUpdateAvailable(app, enable) {
+  if (app !== 'driver' && app !== 'partner') return;
+  const cap = app.charAt(0).toUpperCase() + app.slice(1);
+  const status = document.getElementById('op-force-update-status');
+  try {
+    const f = window.fb;
+    if (!f || !f.db) throw new Error('Firebase is not ready.');
+    const snap = await f.get(f.ref(f.db, 'appConfig/latestVersion'));
+    const v = snap.exists() ? (snap.val() || {}) : {};
+    const latestBuild = opForceInt(v[app + 'Build'], opForceInt(v.build, 0));
+    if (enable && (!latestBuild || !v.apkUrl)) {
+      throw new Error('No published ' + cap + ' build / APK URL. Publish the app update first.');
+    }
+    const message = enable
+      ? 'Show the UPDATE banner (build ' + latestBuild + ') to ' + cap + ' users who are on an older version?'
+      : 'Hide the UPDATE banner for ' + cap + ' users?';
+    if (!confirm(message)) return;
+    if (status) status.textContent = 'Saving ' + cap + ' banner setting…';
+    const patch = {};
+    patch['allow' + cap + 'Build'] = enable ? latestBuild : 0;
+    await f.update(f.ref(f.db, 'appConfig/latestVersion'), patch);
+    const fresh = await f.get(f.ref(f.db, 'appConfig/latestVersion'));
+    opRenderForceUpdateSettings(fresh.exists() ? (fresh.val() || {}) : {});
+    if (status) status.textContent = cap + ' update banner ' + (enable ? 'AVAILABLE' : 'HIDDEN') + ' - saved.';
+  } catch (e) {
+    if (status) status.textContent = 'Save failed: ' + (e && e.message ? e.message : e) + ' (check Firebase database rules).';
+  }
 }
 
 async function opLoadForceUpdateSettings() {
