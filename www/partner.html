@@ -15528,6 +15528,9 @@ function opRenderGroceriesQueueList() {
           </span>
         </div>
         <div class="op-order-sub">${escapeHtml(o.customerName || 'Guest')} · ₹${o.total || 0} · ${itemCount} item${itemCount === 1 ? '' : 's'} · ${timeAgo(o.createdAt || Date.now())}${extra}</div>
+        <div style="margin-top:8px; padding:8px 10px; background:rgba(0,0,0,.05); border-radius:10px; font-size:.8rem; line-height:1.55;">
+          ${(o.items || []).map(it => `<div style="display:flex; justify-content:space-between; gap:10px;"><span><b>${it.qty || 0} \u00D7</b> ${escapeHtml(it.name || 'Item')}${it.unit && it.unit !== 'piece' ? ' (' + escapeHtml(String(it.unit)) + ')' : ''}</span><span style="white-space:nowrap;">\u20B9${Math.round((Number(it.price) || 0) * (Number(it.qty) || 0) * 100) / 100}</span></div>`).join('') || '<div style="color:#6b7280;">No items</div>'}
+        </div>
       </div>
     `;
   }).join('');
@@ -15628,8 +15631,8 @@ function opOpenGroceriesAssignModal(orderId) {
   document.getElementById('op-ga-title').textContent = '#' + (order.orderNumber || orderId);
   document.getElementById('op-ga-customer').textContent = `${order.customerName || 'Guest'} · ${order.customerPhone || ''} · ${order.customerLocation || order.customerAddress || ''}`;
   document.getElementById('op-ga-items').innerHTML = (order.items || []).map(it =>
-    `<div class="op-note" style="margin-bottom:4px;">${it.qty}× ${escapeHtml(it.name)} — ₹${it.price} each (NESH Store price)</div>`
-  ).join('');
+    `<div class="op-note" style="margin-bottom:6px; display:flex; justify-content:space-between; gap:10px; font-size:.85rem;"><span><b>${it.qty || 0} \u00D7</b> ${escapeHtml(it.name || 'Item')}${it.unit && it.unit !== 'piece' ? ' (' + escapeHtml(String(it.unit)) + ')' : ''}<br><span style="color:#6b7280; font-size:.72rem;">\u20B9${it.price} each (NESH Store price)</span></span><b style="white-space:nowrap;">\u20B9${Math.round((Number(it.price) || 0) * (Number(it.qty) || 0) * 100) / 100}</b></div>`
+  ).join('') + `<div class="op-note" style="display:flex; justify-content:space-between; font-weight:700; border-top:1px solid rgba(0,0,0,.12); padding-top:6px;"><span>Items total</span><span>\u20B9${Math.round((order.items || []).reduce((t, it) => t + (Number(it.price) || 0) * (Number(it.qty) || 0), 0) * 100) / 100}</span></div>`;
   const candidates = opCandidateShopsForOrder(order);
   const candWrap = document.getElementById('op-ga-candidates');
   if (!candidates.length) {
@@ -15697,7 +15700,10 @@ async function opAssignGroceryOrder(orderId, shopId) {
         // markup baked in.
         const opt = (it.shopOptions || []).find(o => o.shopId === shopId);
         return {
-          name: it.name, desc: it.desc || '', price: it.price, qty: it.qty, unit: it.unit,
+          name: it.name, desc: it.desc || '', price: it.price, qty: it.qty,
+          ...(it.unit ? { unit: it.unit } : {}),   // piece items have no unit: Firebase rejects `unit: undefined`, so leave it out
+          ...(it.weightGrams ? { weightGrams: it.weightGrams } : {}),
+          ...(it.size ? { size: it.size } : {}),
           ...(opt ? { shopPrice: Number(opt.price) || 0 } : {}),
         };
       }),
@@ -15720,7 +15726,7 @@ async function opAssignGroceryOrder(orderId, shopId) {
       orderPayload.deliveryDistanceKm = order.deliveryDistanceKm;
       orderPayload.deliveryDistanceIsRoadRoute = order.deliveryDistanceIsRoadRoute;
     }
-    await set(ref(db, 'restaurants/' + shopId + '/orders/' + orderId), orderPayload);
+    await set(ref(db, 'restaurants/' + shopId + '/orders/' + orderId), JSON.parse(JSON.stringify(orderPayload)));   // JSON round-trip drops any undefined field (Firebase throws on undefined)
     await update(ref(db, 'groceryOrderQueue/' + orderId), { status: 'assigned', assignedShopId: shopId, assignedShopName: shop.restaurantName || shopId });
 
     // Same fire-and-forget shop alert the customer app sends at normal
