@@ -1254,6 +1254,13 @@
     </div>
 
     <div class="px" style="margin-top:16px;">
+      <div class="pay-pending-card" id="shop-followers-card" style="display:flex; align-items:center; justify-content:space-between;">
+        <p class="rest-title" style="font-size:15px; margin:0;">👥 Followers</p>
+        <span id="shop-followers-count" style="font-size:22px; font-weight:800;">0</span>
+      </div>
+    </div>
+
+    <div class="px" style="margin-top:16px;">
       <div class="pay-pending-card" id="shop-hours-card">
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
           <p class="rest-title" style="font-size:15px; margin:0;">Opening &amp; closing time</p>
@@ -4146,11 +4153,26 @@
         <button type="button" class="op-btn op-btn-push" onclick="opSettleDue()">✅ Mark Settled</button>
         <p class="op-note" id="op-pm-settle-status" style="margin-top:4px;"></p>
       </div>
+      <div style="margin-top:14px;" id="op-pm-hours-block">
+        <p class="op-note" style="margin-bottom:6px;"><b>Opening &amp; closing time</b> <span id="op-pm-hours-badge" style="font-weight:700;"></span><br>Daily hours for this shop — outside this time the customer app shows it as closed. This writes the same settings the shop sees in its own Account, so whichever was saved last wins.</p>
+        <div style="display:flex; gap:8px; margin-bottom:6px;">
+          <input type="time" id="op-pm-open-time" style="flex:1; padding:8px; background:#f4faf5; color:#15803d; border:1px solid #cfe6d5; font-family:inherit; font-size:.9rem;">
+          <input type="time" id="op-pm-close-time" style="flex:1; padding:8px; background:#f4faf5; color:#15803d; border:1px solid #cfe6d5; font-family:inherit; font-size:.9rem;">
+        </div>
+        <button type="button" class="op-btn op-btn-push" onclick="opSaveShopHours()">💾 Save hours &amp; turn on</button>
+        <button type="button" class="op-btn" onclick="opTurnOffShopHours()">Turn off automatic hours</button>
+        <p class="op-note" id="op-pm-hours-status" style="margin-top:4px;"></p>
+      </div>
       <div style="margin-top:14px;" id="op-pm-commission-block">
         <p class="op-note" style="margin-bottom:6px;"><b>Commission per order (due from this shop only)</b> — pick a range of the order's item total at the shop's own prices (not the customer price) and the ₹ amount this shop owes for orders in it. Example: 100 to 200 → ₹5, 200 to 300 → ₹10. Never added to the customer's bill; delivery charge and platform fee are not counted and never become the shop's due. "To" blank = no upper limit; a range includes its "From" but not its "To".</p>
         <div id="op-pm-commission-rows"></div>
         <button type="button" class="op-btn" onclick="opAddCommissionRow()">+ Add range</button>
         <button type="button" class="op-btn op-btn-push" onclick="opSaveCommissionTiers()">💾 Save commission</button>
+        <div style="margin-top:10px;">
+          <p class="op-note" style="margin-bottom:4px;"><b>Copy from another shop</b> — pick a shop that already has commission ranges and copy them here. Nothing is saved until you press Save commission.</p>
+          <select id="op-pm-commission-copy-src" style="width:100%; padding:8px; margin-bottom:6px; background:#f4faf5; color:#15803d; border:1px solid #cfe6d5; font-family:inherit; font-size:.85rem;"></select>
+          <button type="button" class="op-btn" onclick="opCopyCommissionFrom()">📋 Copy ranges to this shop</button>
+        </div>
         <p class="op-note" id="op-pm-commission-status" style="margin-top:4px;"></p>
       </div>
       <div style="margin-top:14px;">
@@ -4944,6 +4966,11 @@ function showScreen(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   document.getElementById('screen-' + id).classList.add('active');
   window.scrollTo(0, 0);
+  if (id === 'stock' && typeof state !== 'undefined' && state.stockScrollY != null) {   // back from editing an item: stay where it was
+    const y = state.stockScrollY;
+    const back = () => window.scrollTo(0, y);
+    back(); requestAnimationFrame(back); setTimeout(back, 150); setTimeout(back, 500);
+  } else if (id !== 'item-form' && typeof state !== 'undefined') { state.stockScrollY = null; }
   if (id === 'account' || id === 'due' || id === 'delivery-earnings') { try { ensureOrdersLongListeners(); } catch (e) {} }
 
   if (RESTORABLE_SCREENS.includes(id)) {
@@ -5828,7 +5855,7 @@ function logInRestaurant(id, data) {
   updateDeliveryChargeBadge();
   updateShopDiscountBadge();
   renderShopAvailability();
-  renderShopHours();
+  renderShopHours(); watchShopFollowers();
   renderMinOrder();
   renderShopPhone();
   renderShopEta();
@@ -6259,6 +6286,18 @@ function isWithinShopHours(openTime, closeTime, now) {
   return nowMins >= openMins || nowMins < closeMins; // overnight window
 }
 
+// Followers: only a number (restaurants/{id}/followerCount, written by the customer app). One tiny live value, no customer details.
+let _folWatchId = null, _folUnsub = null;
+function watchShopFollowers() {
+  if (!state.restId || _folWatchId === state.restId || !window.fb) return;
+  if (_folUnsub) { try { _folUnsub(); } catch (e) {} }
+  _folWatchId = state.restId;
+  const { db, ref, onValue } = window.fb;
+  _folUnsub = onValue(ref(db, 'restaurants/' + state.restId + '/followerCount'), snap => {
+    const el = document.getElementById('shop-followers-count');
+    if (el) el.textContent = String(Math.max(0, Number(snap.val()) || 0));
+  }, () => {});
+}
 function renderShopHours() {
   const r = state.restaurant || {};
   const badge = document.getElementById('shop-hours-badge');
@@ -7865,6 +7904,11 @@ function filterMenuBySearch() {
 
 function renderMenu(items, isSearchFiltered) {
   const listEl = document.getElementById('menu-list');
+  // A re-draw (item saved, price changed, live update) must not throw the shop back to the top of the list.
+  const keepY = (document.getElementById('screen-stock').classList.contains('active') && window.scrollY > 0) ? window.scrollY : null;
+  try { renderMenuInner(items, isSearchFiltered, listEl); } finally { if (keepY != null && Math.abs(window.scrollY - keepY) > 2) window.scrollTo(0, keepY); }
+}
+function renderMenuInner(items, isSearchFiltered, listEl) {
   listEl.innerHTML = "";
   const groceriesShop = isGroceriesShop();
   if (items.length === 0) {
@@ -7976,6 +8020,7 @@ function openItemForm(item) {
   // (see opOpenGroceriesAddItem). Belt-and-braces guard in case anything
   // else ever calls this in "new item" mode for a groceries shop.
   if (!item && isGroceriesShop()) return;
+  if (item && document.getElementById('screen-stock').classList.contains('active')) state.stockScrollY = window.scrollY;   // come back to this exact spot after editing
   state.editingItemId = item ? item.id : null;
   state.editingOfferSizes = (item && item.offerSizePrices && typeof item.offerSizePrices === 'object') ? item.offerSizePrices : null;   // operator's per-portion offers (Food)
   state.photoDataUrl = item ? (item.photo || "") : "";
@@ -19060,6 +19105,7 @@ function opShowPartnerDetail(id) {
   document.getElementById('op-pm-gpay').textContent = p.gpayNumber || '—';
   document.getElementById('op-pm-due').textContent = '₹' + opComputeDue(p);
   opRenderCommissionRows(p); opRenderMarkupRows(p);
+  try { opLoadShopHours(id); } catch (e) {}
   const dh = document.getElementById('op-pm-due-history'); if (dh) { dh.style.display = 'none'; dh.innerHTML = ''; }
   document.getElementById('op-pm-settle-input').value = '';
   document.getElementById('op-pm-settle-status').textContent = '';
@@ -19221,9 +19267,20 @@ function opLoadShopItemsForAvailability() {
     status.textContent = 'Error: ' + err.message;
   }).finally(() => { btn.disabled = false; });
 }
+// Scroll positions of a list and every scrollable parent, so a re-draw never throws the operator back to the top.
+function opKeepScroll(el) {
+  const saved = [];
+  for (let n = el; n; n = n.parentElement) { if (n.scrollTop > 0) saved.push([n, n.scrollTop]); }
+  const wy = window.scrollY;
+  return () => { saved.forEach(([n, t]) => { n.scrollTop = t; }); if (window.scrollY !== wy) window.scrollTo(0, wy); };
+}
 function opRenderAvailabilityList() {
   const wrap = document.getElementById('op-pm-avail-list');
   if (!wrap) return;
+  const restoreScroll = opKeepScroll(wrap);
+  try { opRenderAvailabilityListInner(wrap); } finally { restoreScroll(); }
+}
+function opRenderAvailabilityListInner(wrap) {
   const q = (document.getElementById('op-pm-avail-search').value || '').trim().toLowerCase();
   const items = q ? opAvailItems.filter(it => String(it.name || '').toLowerCase().includes(q)) : opAvailItems;
   if (!items.length) {
@@ -19231,7 +19288,12 @@ function opRenderAvailabilityList() {
     return;
   }
   wrap.innerHTML = items.map(it => `
-    <div style="padding:8px 0; border-bottom:1px solid #1f2937;">
+    <div id="op-pm-row-${it.id}" style="padding:8px 0; border-bottom:1px solid #1f2937;">
+      <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+        <img id="op-pm-thumb-${it.id}" src="${escapeHtml(it.photo || '')}" alt="" loading="lazy" decoding="async" onclick="opReplaceItemPhoto('${it.id}')" style="width:44px; height:44px; object-fit:cover; border-radius:8px; background:#e5efe7; border:1px solid #cfe6d5; flex-shrink:0; cursor:pointer;" onerror="this.style.visibility='hidden'">
+        <button type="button" class="op-btn" style="padding:4px 10px; font-size:.7rem; margin:0; flex-shrink:0;" onclick="opReplaceItemPhoto('${it.id}')">📷 ${it.photo ? 'Replace photo' : 'Add photo'}</button>
+        <span id="op-pm-photo-msg-${it.id}" style="font-size:.7rem; color:#6b7280;"></span>
+      </div>
       <div style="font-size:.8rem; color:#1f2937; margin-bottom:6px;">${escapeHtml(it.name || '(unnamed)')}${it.unit && it.unit !== 'piece' ? ' <span style="color:#6b7280;">(per ' + escapeHtml(it.unit) + ')</span>' : ''}${it.unavailable ? ' <span style="color:#dc2626;">(unavailable)</span>' : ''}</div>
       <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
         <span style="font-size:.8rem; color:#6b7280;">₹</span>
@@ -19454,6 +19516,54 @@ function opSaveItemPortionCustomerPrices(itemId) {
     })
     .catch(err => { status.textContent = 'Error: ' + err.message; });
 }
+// Replace one item's photo from the gallery. Only that item's thumbnail is changed — the list is NOT redrawn,
+// so the operator stays exactly where they were. No extra database read (the photo is in the already-loaded item).
+let opReplacePhotoItemId = null;
+function opReplaceItemPhoto(itemId) {
+  if (!opCurrentPartnerId) return;
+  opReplacePhotoItemId = itemId;
+  let inp = document.getElementById('op-pm-item-replace-input');
+  if (!inp) {
+    inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'op-pm-item-replace-input'; inp.style.display = 'none';
+    inp.addEventListener('change', opHandleReplaceItemPhoto);
+    document.body.appendChild(inp);
+  }
+  inp.click();
+}
+function opHandleReplaceItemPhoto(e) {
+  const file = e.target.files[0];
+  e.target.value = '';
+  const itemId = opReplacePhotoItemId, partnerId = opCurrentPartnerId;
+  if (!file || !itemId || !partnerId) return;
+  const item = opAvailItems.find(it => it.id === itemId);
+  if (!item) return;
+  const msg = () => document.getElementById('op-pm-photo-msg-' + itemId);
+  const thumb = () => document.getElementById('op-pm-thumb-' + itemId);
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    const img = new Image();
+    img.onload = async () => {
+      const oldPhoto = item.photo || '';
+      if (thumb()) { thumb().style.visibility = 'visible'; thumb().src = ev.target.result; }   // instant local preview
+      if (msg()) { msg().style.color = '#6b7280'; msg().textContent = 'Uploading...'; }
+      try {
+        const blob = await resizeImageToBlob(img, 600, 0.7);
+        const url = await uploadPhotoToCloudinary(blob);
+        await neshOpItemUpdate(partnerId, itemId, { photo: url });
+        item.photo = url;
+        nshPhotoChanged(oldPhoto, url);
+        if (thumb()) thumb().src = url;
+        if (msg()) { msg().style.color = '#15803d'; msg().textContent = 'Photo updated ✓'; }
+      } catch (err) {
+        if (thumb()) { thumb().src = oldPhoto; if (!oldPhoto) thumb().style.visibility = 'hidden'; }
+        if (msg()) { msg().style.color = '#dc2626'; msg().textContent = "Couldn't update — try again."; }
+      }
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+}
 function opSaveItemPrice(itemId) {
   const item = opAvailItems.find(it => it.id === itemId);
   if (!item || !opCurrentPartnerId) return;
@@ -19515,12 +19625,85 @@ function opToggleDueHistory() {
     '<p class="op-note" style="margin:14px 0 6px;"><b>Settlement history</b></p>' + (setRows || '<div class="op-empty">No settlements yet.</div>');
   box.style.display = 'block';
 }
+// ---- Per-shop opening/closing time (Operator Panel -> partner -> Opening & closing time) ----
+// Same fields the shop's own Account screen writes: restaurants/{id}/openTime, closeTime, hoursEnabled.
+// Reads only those 3 tiny values, only when this shop's detail is opened.
+function opPaintShopHours(h) {
+  const badge = document.getElementById('op-pm-hours-badge'), st = document.getElementById('op-pm-hours-status');
+  if (!badge) return;
+  document.getElementById('op-pm-open-time').value = h.openTime || '';
+  document.getElementById('op-pm-close-time').value = h.closeTime || '';
+  if (h.hoursEnabled && h.openTime && h.closeTime) {
+    const open = isWithinShopHours(h.openTime, h.closeTime, new Date());
+    badge.textContent = open ? '· On · Open now' : '· On · Closed now';
+    badge.style.color = open ? '#15803d' : '#dc2626';
+  } else { badge.textContent = '· Off'; badge.style.color = '#6b7280'; }
+  if (st) st.textContent = '';
+}
+async function opLoadShopHours(id) {
+  const { db, ref, get } = window.fb;
+  opPaintShopHours({});
+  const [o, c, e] = await Promise.all(['openTime', 'closeTime', 'hoursEnabled'].map(k => get(ref(db, 'restaurants/' + id + '/' + k)).then(x => x.val()).catch(() => null)));
+  if (opCurrentPartnerId !== id) return;   // operator moved to another shop meanwhile
+  opPaintShopHours({ openTime: o || '', closeTime: c || '', hoursEnabled: !!e });
+}
+async function opSaveShopHours() {
+  const st = document.getElementById('op-pm-hours-status');
+  if (!opCurrentPartnerId) return;
+  const openTime = document.getElementById('op-pm-open-time').value, closeTime = document.getElementById('op-pm-close-time').value;
+  if (!openTime || !closeTime) { st.textContent = 'Set both an opening and a closing time first.'; return; }
+  if (openTime === closeTime) { st.textContent = "Opening and closing time can't be the same."; return; }
+  const { db, ref, update } = window.fb;
+  st.textContent = 'Saving...';
+  try {
+    await update(ref(db, 'restaurants/' + opCurrentPartnerId), { openTime, closeTime, hoursEnabled: true });
+    const p = opAllPartners.find(x => x._id === opCurrentPartnerId);
+    if (p) { p.openTime = openTime; p.closeTime = closeTime; p.hoursEnabled = true; }
+    opPaintShopHours({ openTime, closeTime, hoursEnabled: true });
+    st.textContent = 'Saved — customers see this shop closed outside ' + formatTime12(openTime) + ' – ' + formatTime12(closeTime) + '.';
+  } catch (err) { st.textContent = 'Error: ' + err.message; }
+}
+async function opTurnOffShopHours() {
+  const st = document.getElementById('op-pm-hours-status');
+  if (!opCurrentPartnerId) return;
+  const { db, ref, update } = window.fb;
+  st.textContent = 'Saving...';
+  try {
+    await update(ref(db, 'restaurants/' + opCurrentPartnerId), { hoursEnabled: false });
+    const p = opAllPartners.find(x => x._id === opCurrentPartnerId);
+    if (p) p.hoursEnabled = false;
+    opPaintShopHours({ openTime: document.getElementById('op-pm-open-time').value, closeTime: document.getElementById('op-pm-close-time').value, hoursEnabled: false });
+    st.textContent = 'Automatic hours turned off for this shop.';
+  } catch (err) { st.textContent = 'Error: ' + err.message; }
+}
 function opRenderCommissionRows(p) {
   const wrap = document.getElementById('op-pm-commission-rows');
   if (!wrap) return;
   const tiers = neshNormalizeTiers(p && p.commissionTiers);
   wrap.innerHTML = tiers.map(opCommissionRowHtml).join('');
   document.getElementById('op-pm-commission-status').textContent = tiers.length ? '' : 'No commission set — nothing is due from this shop.';
+  opFillCommissionCopySources(p);
+}
+function opFillCommissionCopySources(p) {
+  const sel = document.getElementById('op-pm-commission-copy-src');
+  if (!sel) return;
+  const list = (opAllPartners || []).filter(x => x && x._id !== (p && p._id) && neshNormalizeTiers(x.commissionTiers).length)
+    .sort((a, b) => String(a.restaurantName || a._id).localeCompare(String(b.restaurantName || b._id)));
+  sel.innerHTML = list.length
+    ? '<option value="">— Select shop —</option>' + list.map(x => '<option value="' + escapeHtml(x._id) + '">' + escapeHtml(x.restaurantName || x._id) + ' (' + neshNormalizeTiers(x.commissionTiers).length + ' ranges)</option>').join('')
+    : '<option value="">No other shop has commission set</option>';
+}
+function opCopyCommissionFrom() {
+  const status = document.getElementById('op-pm-commission-status');
+  const sel = document.getElementById('op-pm-commission-copy-src');
+  const src = sel && sel.value;
+  if (!src) { status.textContent = 'Select a shop to copy from first.'; return; }
+  const sp = opAllPartners.find(x => x._id === src);
+  const tiers = neshNormalizeTiers(sp && sp.commissionTiers);
+  if (!tiers.length) { status.textContent = 'That shop has no commission ranges.'; return; }
+  const wrap = document.getElementById('op-pm-commission-rows');
+  wrap.innerHTML = tiers.map(opCommissionRowHtml).join('');
+  status.textContent = 'Copied ' + tiers.length + ' range' + (tiers.length === 1 ? '' : 's') + ' from ' + (sp.restaurantName || src) + '. Press Save commission to apply to this shop (new orders only).';
 }
 function opAddCommissionRow() {
   const wrap = document.getElementById('op-pm-commission-rows');
