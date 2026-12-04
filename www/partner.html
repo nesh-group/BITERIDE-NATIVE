@@ -26,8 +26,10 @@ window.neshSaveBlob = async function (blob, filename) {
   var native = !!(cap && ((typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) || (cap.getPlatform && cap.getPlatform() !== 'web')));
   function isCancel(e) { return /cancel|abort|dismiss/i.test(String(e && (e.message || e))); }
   if (native) {
-    try {
-      if (P && P.Filesystem) {
+    // Android app: several routes are tried one after another, so one failing plugin call no longer kills the export.
+    var lastErr = null;
+    if (P && P.Filesystem) {
+      try {
         var b64 = await new Promise(function (res, rej) {
           var fr = new FileReader();
           fr.onload = function () { res(String(fr.result).split(',')[1] || ''); };
@@ -35,13 +37,28 @@ window.neshSaveBlob = async function (blob, filename) {
           fr.readAsDataURL(blob);
         });
         var w = await P.Filesystem.writeFile({ path: filename, data: b64, directory: 'CACHE', recursive: true });
-        if (P.Share) { await P.Share.share({ title: filename, dialogTitle: 'Save / share file', url: w.uri }); return 'shared'; }
-        return 'saved';
-      }
+        if (P.Share) {
+          try { await P.Share.share({ title: filename, dialogTitle: 'Save / share file', files: [w.uri] }); return 'shared'; }
+          catch (e1) {
+            if (isCancel(e1)) return 'cancelled';
+            lastErr = e1;
+            try { await P.Share.share({ title: filename, dialogTitle: 'Save / share file', url: w.uri }); return 'shared'; }
+            catch (e2) { if (isCancel(e2)) return 'cancelled'; lastErr = e2; }
+          }
+        }
+        // Share sheet missing or failed: keep a real copy the person can find (Documents folder).
+        try {
+          var d = await P.Filesystem.writeFile({ path: filename, data: b64, directory: 'DOCUMENTS', recursive: true });
+          window.neshLastSavePath = 'Documents/' + filename;
+          return 'saved';
+        } catch (e3) { lastErr = e3; }
+      } catch (e0) { if (isCancel(e0)) return 'cancelled'; lastErr = e0; }
+    }
+    try {
       var f = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
       if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: filename }); return 'shared'; }
-      throw new Error('This app build cannot save files yet (needs the Filesystem + Share plugins)');
-    } catch (e) { if (isCancel(e)) return 'cancelled'; throw e; }
+    } catch (e4) { if (isCancel(e4)) return 'cancelled'; lastErr = e4; }
+    throw new Error(lastErr && (lastErr.message || String(lastErr)) ? 'Could not save the file (' + (lastErr.message || lastErr) + ')' : 'This app build cannot save files yet (needs the Filesystem + Share plugins)');
   }
   var url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
@@ -2772,20 +2789,20 @@ window.neshSaveXlsx = function (wb, filename) {
       <div class="op-note" id="op-ns-stats">Loading...</div>
 
       <h3 style="color:#15803d; font-size:14px; margin:22px 0 6px;">⚙️ Auto notifications</h3>
-      <label style="display:block;color:#15803d;font-size:.85rem;margin-bottom:6px;"><input type="checkbox" id="op-ns-usual-on" checked> 🍽️ Usual-time reminder — sent shortly before the time a customer normally orders (only if they have not ordered today)</label>
-      <label style="display:block;color:#15803d;font-size:.85rem;margin-bottom:6px;"><input type="checkbox" id="op-ns-reengage-on" checked> 👋 Re-engage — customer has not ordered for some days (max 2 messages, a week apart)</label>
-      <p class="op-note" style="margin:8px 0 4px;">Usual-time: send how many minutes before? (empty = server default)</p>
+      <label style="display:block;color:#15803d;font-size:.85rem;margin-bottom:6px;"><input type="checkbox" id="op-ns-usual-on" checked> 🍽️ Usual-time reminder — sent before the time a customer normally orders: 30 min before for Food, 10 min before for Groceries (only if they have not ordered today)</label>
+      <label style="display:block;color:#15803d;font-size:.85rem;margin-bottom:6px;"><input type="checkbox" id="op-ns-reengage-on" checked> 👋 Re-engage — customer has not ordered for some days (max 2 messages, a week apart). Rules: min 2.5 hours between Usual / Re-engage / Timed; Usual first, then Re-engage, then Timed</label>
+      <p class="op-note" style="margin:8px 0 4px;">Usual-time lead is now fixed by the server (Food 30 min, Groceries 10 min). This box is no longer used.</p>
       <input type="number" id="op-ns-lead" min="1" max="180" placeholder="e.g. 20" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
       <p class="op-note" style="margin:0 0 4px;">Re-engage: after how many days without an order?</p>
       <input type="number" id="op-ns-after" min="1" max="60" placeholder="e.g. 7" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
       <p class="op-note" style="margin:0 0 4px;">Maximum pushes per customer per day (❗ important timed pushes ignore this)</p>
-      <input type="number" id="op-ns-cap" min="1" max="20" placeholder="e.g. 4" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
+      <input type="number" id="op-ns-cap" min="1" max="20" placeholder="e.g. 5 (default 5)" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
       <button type="button" class="op-btn" onclick="opNsSaveSettings()">💾 Save settings</button>
 
       <h3 style="color:#15803d; font-size:14px; margin:22px 0 6px;">✏️ Message texts (usual-time &amp; re-engage)</h3>
       <p class="op-note">Use {name} for the customer's first name. If you add several texts for a kind, one is picked at random each time. No text added = the built-in Malayalam message.</p>
       <div id="op-ns-tpl-list"></div>
-      <select id="op-ns-tpl-kind" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;"><option value="usual">Usual-time reminder</option><option value="reengage">Re-engage</option></select>
+      <select id="op-ns-tpl-kind" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;"><option value="usual">Usual-time (Food)</option><option value="usual_grocery">Usual-time (Groceries)</option><option value="reengage">Re-engage</option></select>
       <input type="text" id="op-ns-tpl-title" maxlength="100" placeholder="Title (e.g. {name}, വിശക്കുന്നുണ്ടോ? 😋)" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
       <textarea id="op-ns-tpl-body" maxlength="300" placeholder="Message" style="height:70px;width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;"></textarea>
       <input type="text" id="op-ns-tpl-image" placeholder="Image URL (optional) - or upload below" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
@@ -6887,6 +6904,7 @@ async function uploadPhotoToCloudinary(blob) {
     if (!r.ok) throw new Error('Upload failed: ' + r.status);
     const j = await r.json();
     if (!j.url) throw new Error('Upload failed: no url');
+    try { const h = new URL(j.url).host; window.__neshR2Host = h; localStorage.setItem('nesh_r2_host', h); } catch (e) {}   // lets us tell our own R2 photos from other links later
     return j.url;
   }
   const formData = new FormData();
@@ -6900,22 +6918,60 @@ async function uploadPhotoToCloudinary(blob) {
 }
 
 // ---------- PHOTO CACHE HELPERS (see NESH photo cache guide) ----------
-// Is this exact Cloudinary URL still used by any shop/item? (checked AFTER the new URL is saved)
-async function nshPhotoStillUsed(url) {
+// Is this exact photo URL still used by a shop/item we already have in memory? (checked AFTER the new URL is saved)
+// LOCAL ONLY: no Firebase read at all (the old version downloaded the whole `restaurants` node - heavy bandwidth).
+function nshPhotoStillUsed(url, ign) {
   try {
-    const fb = window.fb;
-    const snap = await fb.get(fb.ref(fb.db, 'restaurants'));
-    const txt = JSON.stringify(snap.val() || {});
-    return txt.indexOf(url) > -1;
+    const base = String(url).split('?')[0];
+    if (ign && ign.keep && ign.keep.some(u => u && String(u).split('?')[0] === base)) return true;
+    try {
+      const ig = new Set(((ign && ign.ns) || []).map(x => opNsDigits(x)));
+      const nsUse = a => (a || []).some(x => x && x.image_url && !ig.has(opNsDigits(x.id)) && String(x.image_url).split('?')[0] === base);
+      if (typeof opNsSched !== 'undefined' && nsUse(opNsSched)) return true;
+      if (typeof opNsTpl !== 'undefined' && nsUse(opNsTpl)) return true;
+    } catch (e) {}
+    const has = o => { try { return JSON.stringify(o || {}).indexOf(base) > -1; } catch (e) { return true; } };
+    try { if (typeof neshMenuObj !== 'undefined' && has(neshMenuObj)) return true; } catch (e) {}
+    try { if (state && state.menuItems && has(state.menuItems)) return true; } catch (e) {}
+    try { if (state && state.restaurant && has([state.restaurant.photo, state.restaurant.bannerPhoto])) return true; } catch (e) {}
+    try { if (typeof opAllPartners !== 'undefined' && has(opAllPartners.map(p => ({ a: p.photo, b: p.bannerPhoto, m: p.menu })))) return true; } catch (e) {}
+    return false;
   } catch (e) { return true; } // if unsure, never delete
 }
-// Old Cloudinary photo -> deleted through the poster-delete worker (only when nobody else uses it).
-async function nshPhotoChanged(oldUrl, newUrl) {
+// R2: delete a replaced / removed photo through the upload Worker. Only photos on OUR R2 host are ever touched.
+function nshR2Host() { try { return window.__neshR2Host || localStorage.getItem('nesh_r2_host') || 'images.neshapp.in'; } catch (e) { return window.__neshR2Host || 'images.neshapp.in'; } }
+async function nshR2DeleteOne(url) {
+  // Oracle server only (api.neshapp.in) - same way reels are deleted: the server holds the R2 access and checks who is asking. No Worker request.
+  try {
+    let isOp = false; try { isOp = localStorage.getItem('asfood_is_operator') === '1' && !!neshOpToken(); } catch (e) {}
+    const body = isOp ? { opToken: neshOpToken(), url }
+      : (state && state.restId && state.restaurant && state.restaurant.password ? { shopId: state.restId, password: state.restaurant.password, url } : null);
+    if (body) {
+      const r = await fetch(NESH_API + '/photos/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (r.ok) { const j = await r.json().catch(() => ({})); if (j && j.ok) return; }
+    }
+  } catch (e) {}
+  throw new Error('delete failed');   // not deleted: stays in the retry list and is tried again on the next photo change
+}
+async function nshR2Delete(oldUrl, ign) {
+  let u; try { u = new URL(oldUrl); } catch (e) { return; }
+  const host = nshR2Host(); if (!host || u.host !== host) return;
+  const clean = oldUrl.split('?')[0];
+  if (nshPhotoStillUsed(clean, ign)) return;          // another item / shop / notification in memory uses it: keep
+  let q = []; try { q = JSON.parse(localStorage.getItem('nesh_r2_del_q') || '[]'); } catch (e) {}
+  if (q.indexOf(clean) < 0) q.push(clean);
+  const left = [];
+  for (const x of q) { try { await nshR2DeleteOne(x); } catch (e) { left.push(x); } }   // failed ones are retried on the next change
+  try { localStorage.setItem('nesh_r2_del_q', JSON.stringify(left.slice(-50))); } catch (e) {}
+}
+// Old photo -> deleted when replaced/removed (only when nothing else we know of uses it).
+async function nshPhotoChanged(oldUrl, newUrl, ign) {
   try {
     if (!oldUrl || oldUrl === newUrl) return;
-    if (typeof oldUrl !== 'string' || oldUrl.indexOf('res.cloudinary.com') < 0) return;
+    if (typeof oldUrl !== 'string') return;
+    if (oldUrl.indexOf('res.cloudinary.com') < 0) { await nshR2Delete(oldUrl, ign); return; }   // R2 photo
     if (!window.POSTER_DELETE_ENDPOINT || !window.fb) return;
-    if (await nshPhotoStillUsed(oldUrl)) return; // share check
+    if (nshPhotoStillUsed(oldUrl)) return; // share check
     const fb = window.fb;
     const nref = fb.push(fb.ref(fb.db, 'notif_images'));
     await fb.set(nref, { img: oldUrl, ts: Date.now(), expiresAt: Date.now() - 1000, src: 'shop' });
@@ -8429,6 +8485,7 @@ async function importPhotosForShop(files, targetRestId, statusEl, btn, menuItems
     (menuItems || []).forEach(it => {
       nameToId[normalizeMatchName(it.name)] = it.id;
     });
+    const oldPhotoOf = {}; (menuItems || []).forEach(it => { oldPhotoOf[it.id] = it.photo || ''; });
 
     const unmatched = []; // { file, url } — goes into the CSV for manual matching
     let uploaded = 0, failed = 0, attached = 0;
@@ -8456,6 +8513,7 @@ async function importPhotosForShop(files, targetRestId, statusEl, btn, menuItems
         if (matchId) {
           await neshMenuWrite(targetRestId, { [matchId + '/photo']: url });
           attached++;
+          nshPhotoChanged(oldPhotoOf[matchId], url); oldPhotoOf[matchId] = url;
         } else {
           unmatched.push({ file: file.name, url });
         }
@@ -11133,7 +11191,7 @@ function opNsDayNo(d) { d = Number(d); return d === 0 ? 7 : d; }
 function opNsDayLabel(d) { d = Number(d); return 'Day ' + opNsDayNo(d) + ' · ' + (OP_NS_DAYN[d] || d); }
 function opNsDaysSorted(str) { return String(str || '').split(',').filter(x => x !== '').sort((a, b) => opNsDayNo(a) - opNsDayNo(b)); }
 function opNsCheckedDays() { return Array.from(document.querySelectorAll('.op-ns-day:checked')).map(c => c.value); }
-const OP_NS_KINDN = { usual: 'Usual-time', reengage: 'Re-engage', broadcast: 'Timed' };
+const OP_NS_KINDN = { usual: 'Usual-time (Food)', usual_grocery: 'Usual-time (Groceries)', reengage: 'Re-engage', broadcast: 'Timed' };
 let opNsSched = [], opNsTpl = [], opNsEditId = null;
 let opNsQueue = [];
 let opNsReplaceIds = null;   // old weekly-plan rows to delete after a successful Save of an Excel import
@@ -11270,7 +11328,7 @@ async function opNsXlTemplate() {
   ]);
   ws['!cols'] = [{ wch: 8 }, { wch: 8 }, { wch: 28 }, { wch: 44 }, { wch: 36 }];
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Notifications');
-  try { const r = await opNsSaveXlsx(wb, 'weekly_notifications_sample.xlsx'); if (r !== 'cancelled') opNsStatus(r === 'downloaded' ? 'Sample file downloaded ✓' : 'Sample file ready ✓'); }
+  try { const r = await opNsSaveXlsx(wb, 'weekly_notifications_sample.xlsx'); if (r !== 'cancelled') opNsStatus(r === 'downloaded' ? 'Sample file downloaded ✓' : r === 'saved' ? 'Sample file saved in ' + (window.neshLastSavePath || 'Documents') + ' ✓' : 'Sample file ready ✓'); }
   catch (err) { if (!/cancel|abort|dismiss/i.test(String(err && err.message))) opNsStatus('Could not save: ' + err.message, false); }
 }
 function opNsExportRows(imgOf) {
@@ -11297,7 +11355,7 @@ async function opNsExportXlsx() {
   const body = opNsExportRows(s => s.image_url || '');
   try {
     const r = await neshSaveXlsx(opNsExportWb(body), 'timed_notifications_' + new Date().toISOString().slice(0, 10) + '.xlsx');
-    if (r !== 'cancelled') opNsStatus('Exported ' + body.length + ' message' + (body.length === 1 ? '' : 's') + ' ✓');
+    if (r !== 'cancelled') opNsStatus('Exported ' + body.length + ' message' + (body.length === 1 ? '' : 's') + (r === 'saved' ? ' — saved in ' + (window.neshLastSavePath || 'Documents') : '') + ' ✓');
   } catch (err) { opNsStatus('Export failed: ' + err.message, false); }
 }
 
@@ -11381,8 +11439,13 @@ async function opNsUploadImg(e, inputId, statusId, prevId) {
   const file = e.target.files && e.target.files[0]; if (!file) return;
   const st = opNsEl(statusId); st.textContent = 'Uploading…';
   try {
+    const prevUrl = String(opNsEl(inputId).value || '').trim();
     const url = await uploadPhotoToCloudinary(await opNsShrink(file));
     opNsEl(inputId).value = url; opNsPrev(inputId, prevId); st.textContent = '✅ Uploaded';
+    // a photo uploaded earlier in this form but never saved is replaced -> delete it now (saved photos are handled on Save)
+    window.__opNsDraft = window.__opNsDraft || new Set();
+    if (prevUrl && window.__opNsDraft.has(prevUrl)) { window.__opNsDraft.delete(prevUrl); nshPhotoChanged(prevUrl, url); }
+    window.__opNsDraft.add(url);
   } catch (err) { st.textContent = '❌ Upload failed, try again'; }
   finally { e.target.value = ''; }
 }
@@ -11500,10 +11563,10 @@ async function opNsLoad() {
   if (!neshOpToken()) { opNsStatus('Not connected to the Oracle server. Log out of the operator panel and log in again (the server must be reachable).', false); return; }
   opNsStatus('Loading...');
   try {
-    const r = await Promise.all([opNsApi('GET', '/stats'), opNsApi('GET', '/settings'), opNsApi('GET', '/schedules'), opNsApi('GET', '/templates/usual'), opNsApi('GET', '/templates/reengage')]);
+    const r = await Promise.all([opNsApi('GET', '/stats'), opNsApi('GET', '/settings'), opNsApi('GET', '/schedules'), opNsApi('GET', '/templates/usual'), opNsApi('GET', '/templates/reengage'), opNsApi('GET', '/templates/usual_grocery')]);
     opNsRenderStats(r[0]); opNsRenderSettings(r[1].settings);
     opNsSched = r[2].schedules || [];
-    opNsTpl = (r[3].templates || []).concat(r[4].templates || []);
+    opNsTpl = (r[3].templates || []).concat(r[4].templates || [], (r[5] && r[5].templates) || []);
     opNsRenderSched(); opNsRenderTpl();
     opNsRenderZones(opNsCurZones());
     opNsStatus('');
@@ -11533,7 +11596,8 @@ async function opNsToggleTpl(id) {
 }
 async function opNsDelTpl(id) {
   if (!confirm('Delete this message text?')) return;
-  try { await opNsApi('DELETE', '/templates/' + id); await opNsLoad(); } catch (e) { opNsStatus(e.message, false); }
+  const delTImg = ((opNsTpl.find(x => opNsDigits(x.id) === id) || {}).image_url) || '';
+  try { await opNsApi('DELETE', '/templates/' + id); if (delTImg) nshPhotoChanged(delTImg, '', { ns: [id] }); await opNsLoad(); } catch (e) { opNsStatus(e.message, false); }
 }
 async function opNsSaveSched() {
   const items = opNsQueue.slice();
@@ -11563,18 +11627,25 @@ async function opNsSaveSched() {
   }
   // One server row per message: each row is claimed once per day, so each time sends exactly ONE push.
   let done = 0;
+  const editIdNow = opNsEditId;
+  const editOldImg = editIdNow ? ((opNsSched.find(x => opNsDigits(x.id) === editIdNow) || {}).image_url || '') : '';
+  const oldImgById = {}; (opNsReplaceIds || []).forEach(oid => { const o = opNsSched.find(x => opNsDigits(x.id) === oid); if (o && o.image_url) oldImgById[oid] = o.image_url; });
+  const keepUrls = items.map(x => x.image_url);
   try {
     for (let i = 0; i < items.length; i++) {
       const q = Object.assign({}, p, items[i]); delete q._photo; delete q._photoLabel;
-      if (i === 0 && opNsEditId) await opNsApi('PUT', '/schedules/' + opNsEditId, q);
-      else await opNsApi('POST', '/schedules', Object.assign({ enabled: true }, q));
+      if (i === 0 && opNsEditId) {
+        await opNsApi('PUT', '/schedules/' + opNsEditId, q);
+        if (editOldImg && editOldImg !== (q.image_url || '')) nshPhotoChanged(editOldImg, q.image_url || '', { ns: [editIdNow], keep: keepUrls });   // photo replaced/removed: old one deleted
+      } else await opNsApi('POST', '/schedules', Object.assign({ enabled: true }, q));
       done++;
     }
     let removed = 0;
     if (opNsReplaceIds && rep === 'days') {               // Excel import = replace: delete the old weekly-plan rows now the new ones are saved
-      for (const oid of opNsReplaceIds) { try { await opNsApi('DELETE', '/schedules/' + oid); removed++; } catch (e) { /* already gone */ } }
+      for (const oid of opNsReplaceIds) { try { await opNsApi('DELETE', '/schedules/' + oid); removed++; if (oldImgById[oid]) nshPhotoChanged(oldImgById[oid], '', { ns: opNsReplaceIds, keep: keepUrls }); } catch (e) { /* already gone */ } }
     }
     opNsReplaceIds = null;
+    try { if (window.__opNsDraft) window.__opNsDraft.clear(); } catch (e) {}   // everything uploaded in the form is saved now
     opNsEditId = null; opNsFormReset(); await opNsLoad(); opNsStatus('Saved ✓ (' + done + ' message' + (done > 1 ? 's' : '') + (removed ? ', replaced ' + removed + ' old' : '') + ')');
   } catch (e) { opNsStatus('Saved ' + done + ' of ' + items.length + ', then: ' + e.message, false); }
 }
@@ -11603,7 +11674,8 @@ async function opNsToggle(id) {
 }
 async function opNsDelSched(id) {
   if (!confirm('Delete this timed notification?')) return;
-  try { await opNsApi('DELETE', '/schedules/' + id); if (opNsEditId === id) opNsFormReset(); await opNsLoad(); } catch (e) { opNsStatus(e.message, false); }
+  const delImg = ((opNsSched.find(x => opNsDigits(x.id) === id) || {}).image_url) || '';
+  try { await opNsApi('DELETE', '/schedules/' + id); if (delImg) nshPhotoChanged(delImg, '', { ns: [id] }); if (opNsEditId === id) opNsFormReset(); await opNsLoad(); } catch (e) { opNsStatus(e.message, false); }
 }
 
 /* ---- Send Notification (FCM topic broadcast: all customers, or only chosen zones) ----
@@ -15151,7 +15223,7 @@ async function opSecBulkPhotoUpload(e) {
       if (!key) return;
       (byName[key] = byName[key] || []).push(id);
     });
-    return { shopId: shop._id, byName };
+    return { shopId: shop._id, byName, menu: shop.menu || {} };
   });
   const unmatched = [];
   let uploaded = 0, failed = 0, attached = 0;
@@ -15181,8 +15253,10 @@ async function opSecBulkPhotoUpload(e) {
           const ids = s.byName[key];
           if (!ids) continue;
           for (const id of ids) {
+            const oldP = s.menu[id] && s.menu[id].photo;
             await neshOpItemUpdate(s.shopId, id, { photo: url });
             matchedThisFile++;
+            nshPhotoChanged(oldP, url);
           }
         }
         if (matchedThisFile > 0) attached += matchedThisFile;
@@ -20115,7 +20189,7 @@ async function opHandleBulkPhotoUpload(e) {
   if (!files.length) return;
   try { await opEnsureMenus([opCurrentPartnerId]); } catch (e2) {}
   const p = opAllPartners.find(x => x._id === opCurrentPartnerId);
-  const menuItems = Object.entries((p && p.menu) || {}).map(([id, it]) => ({ id, name: it.name }));
+  const menuItems = Object.entries((p && p.menu) || {}).map(([id, it]) => ({ id, name: it.name, photo: it.photo || '' }));
   await importPhotosForShop(
     files,
     opCurrentPartnerId,
@@ -20130,21 +20204,48 @@ async function opHandleBulkPhotoUpload(e) {
 // (Name, Discription, Price, Unit, Photo) so the file can be re-imported
 // as-is. Built straight from the in-memory opAllPartners copy of this
 // shop's menu — no extra Firebase read.
-function opExportStock() {
-  if (opNeedMenu(opCurrentPartnerId)) { opEnsureMenus([opCurrentPartnerId]).then(() => opExportStock()); return; }
+// Export helper: gets this shop's menu (and item categories) WITHOUT touching Firebase.
+// Uses what is already in memory; if the menu is missing (e.g. "ALL shops" light mode) it reads
+// just this one shop from the Oracle server (api.neshapp.in) - never from Firebase.
+async function opGetShopForExport(id) {
+  let p = opAllPartners.find(x => x._id === id);
+  const has = o => o && typeof o === 'object' && Object.keys(o).length > 0;
+  if (p && has(p.menu)) return { p, menu: p.menu, itemCategories: p.itemCategories || {} };
+  try { await opEnsureMenus([id]); } catch (e) {}
+  p = opAllPartners.find(x => x._id === id);
+  if (p && has(p.menu)) return { p, menu: p.menu, itemCategories: p.itemCategories || {} };
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await fetch(NESH_API + '/shops/' + encodeURIComponent(id), { signal: ctl.signal, cache: 'no-cache' });
+    if (!r.ok) throw new Error('server ' + r.status);
+    const j = await r.json();
+    const sh = (j && (j.shop || j.data || j)) || {};
+    return { p: p || {}, menu: has(sh.menu) ? sh.menu : {}, itemCategories: (p && p.itemCategories) || sh.itemCategories || {} };
+  } finally { clearTimeout(tm); }
+}
+async function opExportStock() {
   const status = document.getElementById('op-pm-export-stock-status');
   status.style.display = 'block';
   status.style.color = 'var(--marigold)';
-  const p = opAllPartners.find(x => x._id === opCurrentPartnerId);
-  const menuObj = (p && p.menu) || {};
+  status.textContent = 'Loading stock…';
+  let p, menuObj, itemCats;
+  try {
+    const g = await opGetShopForExport(opCurrentPartnerId);
+    p = g.p; menuObj = g.menu || {}; itemCats = g.itemCategories || {};
+  } catch (err) {
+    status.style.color = 'var(--chili)';
+    status.textContent = 'Could not load stock — check your connection and try again.';
+    return;
+  }
+  status.textContent = '';
   const QHF = ['Quarter', 'Half', 'Full'];
   const spOf = it => (it && it.sizePrices && typeof it.sizePrices === 'object') ? it.sizePrices : {};
   const anyPortions = Object.values(menuObj).some(it => it && it.sizePrices && typeof it.sizePrices === 'object');
   // Portions with other labels (e.g. "6 pcs", "Small") can't fit Quarter/Half/Full columns — they go in one Portions column ("label=price, ...").
   const anyOtherPortions = Object.values(menuObj).some(it => Object.keys(spOf(it)).some(k => !QHF.includes(k)));
   // Item categories (menu tabs): item -> first category by tab order; export is sorted by category order, uncategorized last.
-  const cats = Object.keys((p && p.itemCategories) || {}).map(id => {
-    const v = p.itemCategories[id] || {};
+  const cats = Object.keys(itemCats).map(id => {
+    const v = itemCats[id] || {};
     return { name: v.name || '', order: Number(v.order) || 0, items: v.items || {} };
   }).filter(c => c.name).sort((a, b) => (a.order - b.order) || a.name.localeCompare(b.name));
   const anyCats = cats.length > 0;
@@ -20207,10 +20308,16 @@ async function opExportPhotos() {
   const status = document.getElementById('op-pm-export-photos-status');
   status.style.display = 'block';
   status.style.color = 'var(--marigold)';
-  try { await opEnsureMenus([opCurrentPartnerId]); } catch (e2) {}
+  status.textContent = 'Loading stock…';
+  let menuObj = {};
+  try { menuObj = (await opGetShopForExport(opCurrentPartnerId)).menu || {}; }
+  catch (e2) {
+    status.style.color = 'var(--chili)';
+    status.textContent = 'Could not load stock — check your connection and try again.';
+    return;
+  }
   const p = opAllPartners.find(x => x._id === opCurrentPartnerId);
-  const menuObj = (p && p.menu) || {};
-  const items = Object.values(menuObj).filter(it => it.photo);
+  const items = Object.values(menuObj).filter(it => it && it.photo);
   if (!items.length) {
     status.style.color = 'var(--chili)';
     status.textContent = 'No items with photos to export.';
@@ -20985,6 +21092,12 @@ async function opCleanupNotifImages(manual) {
     var ids = Object.keys(v).filter(function (k) { return v[k] && v[k].expiresAt && v[k].expiresAt < Date.now(); });
     for (var i = 0; i < ids.length; i++) {
       try {
+        var imgU = String((v[ids[i]] && v[ids[i]].img) || '');
+        if (imgU && imgU.indexOf('res.cloudinary.com') < 0) {   // R2 photo: delete through the Oracle server, then drop the entry
+          var still = nshPhotoStillUsed(imgU);
+          if (!still) { try { await nshR2DeleteOne(imgU); } catch (e3) { bad++; continue; } }
+          await fb.remove(fb.ref(fb.db, 'notif_images/' + ids[i])); n++; continue;
+        }
         var r = await fetch(window.POSTER_DELETE_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'notif', id: ids[i] }) });
         var j = await r.json().catch(function () { return {}; });
         if (r.ok && j.ok) { await fb.remove(fb.ref(fb.db, 'notif_images/' + ids[i])); n++; } else bad++;
