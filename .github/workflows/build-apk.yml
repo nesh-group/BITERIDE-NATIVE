@@ -62,7 +62,7 @@ on:
 env:
   # Raise ONLY when native code changes (new plugin / permission / Java).
   # Must be the same number in the OTA publish + promote workflows.
-  NATIVE_GEN: '7'
+  NATIVE_GEN: '9'
 
 jobs:
   build:
@@ -137,6 +137,10 @@ jobs:
           echo "Capacitor core major: $CAP_MAJOR"
           npm install @capgo/capacitor-updater@$CAP_MAJOR --legacy-peer-deps
           npm ls @capgo/capacitor-updater --depth=0 || true
+          # Lets partner.html (Scheduled & Auto Notifications -> Export to Excel) save an .xlsx into the
+          # app cache and open the Android share sheet. Major version must equal Capacitor core's major.
+          npm install @capacitor/filesystem@$CAP_MAJOR @capacitor/share@$CAP_MAJOR --legacy-peer-deps
+          npm ls @capacitor/filesystem @capacitor/share --depth=0 || true
 
       - name: Generate native Android project (if not already present)
         run: |
@@ -3414,6 +3418,7 @@ jobs:
           PARTNER_BUILD: ${{ steps.app_versions.outputs.partner_build }}
           FORCE_DRIVER: ${{ steps.app_versions.outputs.force_driver }}
           FORCE_PARTNER: ${{ steps.app_versions.outputs.force_partner }}
+          TARGET: ${{ steps.app_versions.outputs.target }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           if [ -z "$DB_URL" ]; then
@@ -3435,6 +3440,9 @@ jobs:
           # Force markers are only written when this run forces that app; otherwise
           # they are left untouched in Firebase (PATCH), so an earlier force or an
           # operator-panel setting is never wiped by a normal build.
+          # Partner: the UPDATE banner appears automatically for every new APK built for the Partner app
+          # (no need to switch it on in the Operator Panel each time). Driver is left as before.
+          if e["TARGET"] in ("all", "partner"): p["allowPartnerBuild"] = int(e["PARTNER_BUILD"])
           if e["FORCE_DRIVER"] == "true": p["forceDriverBuild"] = int(e["RUN_NUMBER"])
           if e["FORCE_PARTNER"] == "true": p["forcePartnerBuild"] = int(e["RUN_NUMBER"])
           print(json.dumps(p))

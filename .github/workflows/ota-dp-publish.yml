@@ -15,7 +15,7 @@ on:
 
 env:
   # Must equal NATIVE_GEN in build-apk.yml (raise both only when native code changes).
-  NATIVE_GEN: '7'
+  NATIVE_GEN: '9'
 
 permissions:
   contents: read
