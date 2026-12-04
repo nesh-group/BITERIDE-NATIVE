@@ -1,0 +1,3443 @@
+name: Build Combined APK (Driver + Partner)
+
+# Runs entirely on GitHub's own cloud servers — nothing installed on your
+# phone or any computer. Triggered manually from the "Actions" tab, or
+# automatically every time you push a change to the repo.
+#
+# This replaces build-apk-driver.yml and build-apk-partner.yml. Instead of
+# two separate apps, it produces ONE apk with a home screen where the user
+# picks "Driver", "Restaurant Partner", or "Bus". Your www/ folder must contain:
+#   www/index.html   <- portal chooser (Driver / Partner / Bus)
+#   www/driver.html  <- old driver-app.html, renamed
+#   www/partner.html <- old partner-app.html, renamed
+#   www/bus.html     <- bus operator app (stops + live location broadcast)
+#   www/manifest.json, www/icon-192.png, www/icon-512.png (shared, as before)
+#
+# NOTE on permissions: bus.html and driver.html both need background
+# location (ACCESS_BACKGROUND_LOCATION, FOREGROUND_SERVICE_LOCATION) so
+# they keep broadcasting the driver/bus's position every so often with the
+# screen off or the app swiped away — bus.html every ~20s, driver.html
+# via @capgo/background-geolocation's distance-filtered updates while a
+# driver is online. Because all three portals ship in one APK, Android
+# grants that permission to the WHOLE app — partner.html simply never
+# calls the APIs that use it, so nothing changes there.
+#
+# IMPORTANT: because there is now only one app package
+# (com.yourcompany.neshapp instead of two), you must register a NEW
+# Android app with this exact package name in your Firebase project and
+# replace google-services.json at the repo root with the one Firebase
+# gives you for it. The old google-services.json (registered under
+# com.yourcompany.restaurantpartner) will NOT work here.
+on:
+  workflow_dispatch:
+    inputs:
+      force_driver_update:
+        description: 'Force the DRIVER app to update (blocks Driver until updated).'
+        type: boolean
+        default: false
+      force_partner_update:
+        description: 'Force the PARTNER app to update (blocks Partner until updated).'
+        type: boolean
+        default: false
+      update_for:
+        description: 'Which app should get this update prompt?'
+        type: choice
+        options:
+          - all
+          - driver
+          - partner
+        default: all
+  # A normal push can't show a checkbox, so for pushes put [force-partner]
+  # anywhere in the commit message to force the Partner app update for that build.
+  # Likewise [driver-only] or [partner-only] in the commit message sends the update
+  # prompt to just that app (default: both apps). [force-driver] forces the Driver
+  # app update the same way [force-partner] forces the Partner one.
+  push:
+    branches: [main]
+    # Web-only changes (www/) go out by OTA (Publish Driver/Partner OTA workflows),
+    # so they must NOT build an APK or show the UPDATE banner.
+    paths-ignore:
+      - 'www/**'
+
+env:
+  # Raise ONLY when native code changes (new plugin / permission / Java).
+  # Must be the same number in the OTA publish + promote workflows.
+  NATIVE_GEN: '7'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Needed so the "Publish APK to a GitHub Release" step below is allowed
+    # to create a release. Without this, GitHub's default token is
+    # read-only and the release step fails with a 403 error.
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java (needed by Android build tools)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          # @capgo/background-geolocation's Android module is compiled
+          # with sourceCompatibility 21, so Java 17 fails with "invalid
+          # source release: 21". Bumped to 21 to match.
+          java-version: '21'
+
+      # android-actions/setup-android@v3 used to be here, but it calls the
+      # legacy `sdkmanager ... tools` command — Google discontinued that
+      # 'tools' package, so the action now fails every run with "Failed to
+      # find package 'tools'". GitHub's ubuntu-latest runners already ship
+      # a full Android SDK (cmdline-tools included) at $ANDROID_HOME/
+      # $ANDROID_SDK_ROOT, so the step was just removed rather than fixed.
+
+      - name: Install project dependencies
+        run: |
+          npm install --legacy-peer-deps
+          # Pinned to an exact version instead of letting npm silently pick
+          # up a different build on every run — that's how this app once
+          # ended up on a build where BackgroundGeolocation.start()/.stop()/
+          # .openSettings() didn't return real Promises (".then/.catch is
+          # not a function" crashes) even though driver.html's code never
+          # changed. Originally this pinned a literal version number
+          # (8.0.43), but that exact version was later removed from the
+          # npm registry — pinning a hardcoded number that can vanish out
+          # from under the build isn't safe. So instead: resolve whatever
+          # version is CURRENTLY published as "latest" at build time, then
+          # pin the install to that exact resolved version (still
+          # `--save-exact`, so within this one build nothing can silently
+          # drift between the install and later steps). The resolved
+          # version is echoed AND `npm ls` prints it again right after, so
+          # a version change between builds is visible in the log instead
+          # of showing up as a silent runtime crash.
+          BGEO_VERSION=$(npm view @capgo/background-geolocation dist-tags.latest)
+          echo "Resolved @capgo/background-geolocation version: $BGEO_VERSION"
+          npm install @capgo/background-geolocation@$BGEO_VERSION --legacy-peer-deps --save-exact
+          npm ls @capgo/background-geolocation --depth=0 || true
+          # Lets driver.html prompt the driver to exempt the app from
+          # Android's Doze/App-Standby battery optimization — on top of
+          # OEM "clean up" managers (Xiaomi/Vivo/Oppo/Realme), this is
+          # what actually keeps the background location service (and the
+          # ride-alert ringing) from getting killed after the driver
+          # swipes the app away from Recents while still online.
+          npm install @capawesome-team/capacitor-android-battery-optimization --legacy-peer-deps
+          # Lets driver.html open the phone brand's own Auto-start manager
+          # screen (Xiaomi/Vivo/Oppo/Realme/Huawei/Samsung/etc.) directly
+          # from the "Turn on Auto-start" modal, instead of only giving the
+          # driver generic text instructions to find it themselves.
+          npm install @squareetlabs/capacitor-dont-kill-my-app --legacy-peer-deps
+          # Live-update (OTA) plugin. Major version must equal Capacitor core's major.
+          CAP_MAJOR=$(node -p "require('@capacitor/core/package.json').version.split('.')[0]")
+          echo "Capacitor core major: $CAP_MAJOR"
+          npm install @capgo/capacitor-updater@$CAP_MAJOR --legacy-peer-deps
+          npm ls @capgo/capacitor-updater --depth=0 || true
+
+      - name: Generate native Android project (if not already present)
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap init "NESH" "com.yourcompany.neshapp" --web-dir www
+            npx cap add android
+          fi
+
+      # This repo's build has repeatedly hit a well-documented, long-
+      # standing Gradle bug (gradle/gradle#25953, #28940, #29381, and
+      # many duplicates — same "Failed to create Jar file ...
+      # ExecutionException" signature reported against totally different
+      # jars: jackson-core, tink, h2, kotlin-daemon-embeddable, and our
+      # own bcprov-jdk18on) where Gradle's own classpath-instrumentation
+      # step fails to repackage a plugin/buildscript-classpath jar. It's
+      # not tied to one specific dependency, JDK version, or a race
+      # condition (confirmed here: retries, --max-workers=1, and a JDK
+      # bump all failed identically) — it's a bug in Gradle 8.2.1 itself.
+      # One confirmed real-world fix for this exact error signature was
+      # upgrading the Gradle version, so bump the wrapper here. Printing
+      # the AGP version alongside it so if THIS also fails with a new
+      # "requires Gradle version X" error, the real fix is a one-line
+      # change instead of another guess.
+      - name: Bump Gradle wrapper (works around a known Gradle 8.2.1 bug)
+        working-directory: android
+        run: |
+          sed -i 's#distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip#' gradle/wrapper/gradle-wrapper.properties
+          cat gradle/wrapper/gradle-wrapper.properties
+          echo "---- AGP version in use ----"
+          grep -rE "com\.android\.(application|tools\.build:gradle)" build.gradle settings.gradle 2>/dev/null || true
+
+      # androidx.work:work-runtime:2.11.2 (pulled in by
+      # @capgo/background-geolocation) requires compileSdk 35+ and AGP
+      # 8.6.0+. Capacitor's default template ships AGP 8.2.1 / compileSdk
+      # 34, which fails the ":app:checkDebugAarMetadata" task with a clear
+      # "requires libraries... to compile against version 35" error.
+      # Bumping both here fixes it.
+      - name: Bump AGP and compileSdk/targetSdk (fixes work-runtime AAR metadata error)
+        working-directory: android
+        run: |
+          sed -i "s#com\.android\.tools\.build:gradle:[0-9.]*#com.android.tools.build:gradle:8.6.0#" build.gradle
+          sed -i -E "s/compileSdkVersion( *=)? *[0-9]+/compileSdkVersion = 35/" variables.gradle
+          sed -i -E "s/targetSdkVersion( *=)? *[0-9]+/targetSdkVersion = 35/" variables.gradle
+          # play-services-location:21.4.0 requires minSdk 23+; project default (22) is too low.
+          sed -i -E "s/minSdkVersion( *=)? *[0-9]+/minSdkVersion = 23/" variables.gradle
+          echo "---- variables.gradle after bump ----"
+          cat variables.gradle
+          echo "---- AGP version after bump ----"
+          grep "com.android.tools.build" build.gradle
+
+      # @capgo/background-geolocation needs this Capacitor config flag on
+      # Android, otherwise location updates from the WebView still halt
+      # after ~5 minutes in the background — the exact bug this plugin
+      # swap was meant to fix. Patched here (idempotent) since
+      # capacitor.config.json is committed to the repo and cap init only
+      # creates it fresh the very first time.
+      - name: Enable Android legacy bridge for background-geolocation
+        run: |
+          node -e "
+            const fs = require('fs');
+            const path = 'capacitor.config.json';
+            const cfg = JSON.parse(fs.readFileSync(path, 'utf8'));
+            cfg.android = cfg.android || {};
+            cfg.android.useLegacyBridge = true;
+            fs.writeFileSync(path, JSON.stringify(cfg, null, 2));
+          "
+
+      - name: Configure OTA live updates (own Driver/Partner channel)
+        run: |
+          node -e "
+            const fs = require('fs');
+            const path = 'capacitor.config.json';
+            const cfg = JSON.parse(fs.readFileSync(path, 'utf8'));
+            cfg.plugins = cfg.plugins || {};
+            cfg.plugins.CapacitorUpdater = {
+              autoUpdate: true,
+              updateUrl: 'https://api.neshapp.in/ota/dp/update?g=' + process.env.NATIVE_GEN,
+              statsUrl: '',
+              channelUrl: '',
+              // 'onLaunch' = on every cold start the new bundle is downloaded and applied right away
+              // (during the animated splash in index.html) instead of waiting for the NEXT open.
+              // Only cold starts - never while the app is running, so orders are not interrupted.
+              directUpdate: 'onLaunch',
+              appReadyTimeout: 20000,
+              resetWhenUpdate: true,
+              autoDeleteFailed: true,
+              autoDeletePrevious: true
+            };
+            fs.writeFileSync(path, JSON.stringify(cfg, null, 2));
+            console.log(JSON.stringify(cfg.plugins.CapacitorUpdater));
+          "
+
+      - name: Add permissions and native components to AndroidManifest.xml
+        # android/ is regenerated from scratch every run (never committed),
+        # so every permission and every custom native component has to be
+        # re-applied here every single build.
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+
+          if ! grep -q "ACCESS_FINE_LOCATION" "$MANIFEST"; then
+            sed -i '/<manifest /a\    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />' "$MANIFEST"
+          fi
+
+          # Needed by bus.html (lets it keep sending location every ~20s
+          # with the screen off or the app swiped away) AND by driver.html
+          # (its @capgo/background-geolocation tracking, above — a driver
+          # who's online keeps reporting position the same way). partner.html
+          # doesn't request these, so it's unaffected and stays
+          # foreground-only as before.
+          if ! grep -q "ACCESS_BACKGROUND_LOCATION" "$MANIFEST"; then
+            sed -i '/<manifest /a\    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />' "$MANIFEST"
+          fi
+
+          # Lets driver.html show the system "Allow this app to ignore
+          # battery optimizations?" dialog (via @capawesome-team/
+          # capacitor-android-battery-optimization, above) — a driver who
+          # taps Allow there is far less likely to have Android kill the
+          # background location service after swiping the app away while
+          # online.
+          if ! grep -q "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" "$MANIFEST"; then
+            sed -i '/<manifest /a\    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />' "$MANIFEST"
+          fi
+
+          # Lets @squareetlabs/capacitor-dont-kill-my-app (above) detect and
+          # open each OEM's own Auto-start manager app from driver.html's
+          # "Turn on Auto-start" modal — without these <queries> entries,
+          # Android 11+'s package-visibility restrictions hide these apps
+          # from this app even if they're installed, and requestAutoStart()
+          # silently fails to find the right screen to open.
+          if ! grep -q "com.miui.securitycenter" "$MANIFEST"; then
+            python3 - "$MANIFEST" << 'PYEOF'
+          import sys
+          path = sys.argv[1]
+          with open(path) as f:
+              content = f.read()
+          queries_block = '''    <queries>
+          <package android:name="com.asus.mobilemanager" />
+          <package android:name="com.miui.securitycenter" />
+          <package android:name="com.letv.android.letvsafe" />
+          <package android:name="com.huawei.systemmanager" />
+          <package android:name="com.coloros.safecenter" />
+          <package android:name="com.oppo.safe" />
+          <package android:name="com.iqoo.secure" />
+          <package android:name="com.vivo.permissionmanager" />
+          <package android:name="com.evenwell.powersaving.g3" />
+          <package android:name="com.samsung.android.lool" />
+          <package android:name="com.oneplus.security" />
+          <package android:name="com.lenovo.powersetting" />
+          <package android:name="com.meizu.safe" />
+          </queries>
+          '''
+          content = content.replace('<application', queries_block + '    <application', 1)
+          with open(path, 'w') as f:
+              f.write(content)
+          PYEOF
+          fi
+
+          if ! grep -q "android.permission.VIBRATE" "$MANIFEST"; then
+            sed -i '/<manifest /a\    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />' "$MANIFEST"
+          fi
+
+          # Lets the Operator alert open its full-screen screen even while the
+          # phone is unlocked and in use (needs the person to allow "Display over
+          # other apps" once - the app asks for it when the Operator Panel opens).
+          if ! grep -q "android.permission.SYSTEM_ALERT_WINDOW" "$MANIFEST"; then
+            sed -i '/<manifest /a\    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />' "$MANIFEST"
+          fi
+
+          # Lets the app trigger the system "Install this app?" prompt
+          # itself (for the in-app auto-update banner) instead of routing
+          # the person through their browser's download flow first. The
+          # actual FileProvider <provider> entry that makes this safe
+          # (sharing a downloaded APK file without exposing raw file://
+          # paths) is added further down, right before </application>.
+          if ! grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
+            sed -i '/<manifest /a\    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />' "$MANIFEST"
+          fi
+
+          # Register ONE AlertFcmService as the app's sole FCM receiver.
+          # Firebase only allows a single FirebaseMessagingService per app,
+          # which is exactly why the driver app's RideAlertFcmService and
+          # the partner app's OrderAlertFcmService had to be merged into
+          # one class (AlertFcmService, added further down) instead of
+          # registering two.
+          if ! grep -q "AlertFcmService" "$MANIFEST"; then
+            python3 - "$MANIFEST" << 'PYEOF'
+          import sys
+          path = sys.argv[1]
+          with open(path) as f:
+              content = f.read()
+          injection = '''
+              <service android:name=".AlertFcmService" android:exported="false">
+                  <intent-filter>
+                      <action android:name="com.google.firebase.MESSAGING_EVENT" />
+                  </intent-filter>
+              </service>
+              <service android:name=".RingingService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+              <activity android:name=".RideAlertActivity"
+                  android:exported="false"
+                  android:launchMode="singleTask"
+                  android:taskAffinity=""
+                  android:excludeFromRecents="true"
+                  android:showWhenLocked="true"
+                  android:turnScreenOn="true"
+                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+              <activity android:name=".RingingActivity"
+                  android:exported="false"
+                  android:launchMode="singleInstance"
+                  android:excludeFromRecents="true"
+                  android:showOnLockScreen="true"
+                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+              <provider
+                  android:name="androidx.core.content.FileProvider"
+                  android:authorities="${applicationId}.fileprovider"
+                  android:exported="false"
+                  android:grantUriPermissions="true">
+                  <meta-data
+                      android:name="android.support.FILE_PROVIDER_PATHS"
+                      android:resource="@xml/file_paths" />
+              </provider>
+          </application>'''
+          content = content.replace('</application>', injection, 1)
+          with open(path, 'w') as f:
+              f.write(content)
+          PYEOF
+          fi
+
+          # The FileProvider entry above points at this file_paths.xml,
+          # which whitelists the app's own cache folder — that's where the
+          # downloaded update APK gets saved (see ApkInstallerPlugin.java)
+          # before the system installer is asked to open it.
+          mkdir -p android/app/src/main/res/xml
+          cat > android/app/src/main/res/xml/file_paths.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <cache-path name="update_apk" path="." />
+          </paths>
+          EOF
+
+          # Override the android:stopWithTask default (which is `true`) on
+          # @capgo/background-geolocation's own foreground-location service
+          # — confirmed via a build's merged manifest (see the diagnostic
+          # step at the end of this workflow) to be named
+          # com.capgo.capacitor_background_geolocation.BackgroundGeolocationService.
+          # Without this, Android stops that service — and with it, all
+          # location updates — the moment a driver swipes NESH Driver away
+          # from Recents while online, even though it's a proper foreground
+          # service with its own persistent notification. Apps like
+          # Swiggy's driver app survive a swipe for exactly this reason:
+          # their equivalent service is declared with stopWithTask="false".
+          # `tools:node="merge"` matches this <service> to the plugin's own
+          # declaration (matched by android:name) during Gradle's manifest
+          # merge and adds/overrides just this one attribute, leaving the
+          # plugin's own <service> otherwise untouched.
+          if ! grep -q 'xmlns:tools=' "$MANIFEST"; then
+            sed -i 's#<manifest xmlns:android="http://schemas.android.com/apk/res/android"#<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"#' "$MANIFEST"
+          fi
+          if ! grep -q 'android:stopWithTask="false"' "$MANIFEST"; then
+            python3 - "$MANIFEST" << 'PYEOF'
+          import sys
+          path = sys.argv[1]
+          with open(path) as f:
+              content = f.read()
+          injection = '''
+              <service
+                  android:name="com.capgo.capacitor_background_geolocation.BackgroundGeolocationService"
+                  android:stopWithTask="false"
+                  tools:node="merge" />
+          </application>'''
+          content = content.replace('</application>', injection, 1)
+          with open(path, 'w') as f:
+              f.write(content)
+          PYEOF
+          fi
+
+          # Lets BootCompletedReceiver (added further down) see the phone
+          # finish booting, so a driver who was online when the phone
+          # restarted doesn't have to notice and manually reopen the app —
+          # see BootCompletedReceiver.java for what it actually does on
+          # boot (launches MainActivity, which is the ONLY place that
+          # correctly knows how to call BackgroundGeolocation.start() with
+          # the right options — driver.html's own startup code already
+          # does this automatically when it finds nesh_driver_online_* set,
+          # so the receiver doesn't need to duplicate that logic).
+          if ! grep -q "RECEIVE_BOOT_COMPLETED" "$MANIFEST"; then
+            sed -i '/<manifest /a\    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />' "$MANIFEST"
+          fi
+          if ! grep -q "BootCompletedReceiver" "$MANIFEST"; then
+            python3 - "$MANIFEST" << 'PYEOF'
+          import sys
+          path = sys.argv[1]
+          with open(path) as f:
+              content = f.read()
+          injection = '''
+              <receiver android:name=".BootCompletedReceiver" android:exported="true">
+                  <intent-filter>
+                      <action android:name="android.intent.action.BOOT_COMPLETED" />
+                  </intent-filter>
+              </receiver>
+          </application>'''
+          content = content.replace('</application>', injection, 1)
+          with open(path, 'w') as f:
+              f.write(content)
+          PYEOF
+          fi
+
+          # Foreground service (type location) that uploads the driver's position natively - see
+          # NativeLocationService.java. stopWithTask="false" so it survives a swipe from Recents.
+          if ! grep -q "NativeLocationService" "$MANIFEST"; then
+            python3 - "$MANIFEST" << 'PYEOF'
+          import sys
+          path = sys.argv[1]
+          with open(path) as f:
+              content = f.read()
+          injection = '''
+              <service android:name=".NativeLocationService" android:exported="false" android:foregroundServiceType="location" android:stopWithTask="false" />
+          </application>'''
+          content = content.replace('</application>', injection, 1)
+          with open(path, 'w') as f:
+              f.write(content)
+          PYEOF
+          fi
+
+      # Icon + splash come from the resources/ folder in the repo:
+      #   icon.png, icon-foreground.png, icon-background.png, splash.png, splash-dark.png
+      #   splash_logo.png (Android 12+ system splash logo, transparent)
+      - name: Generate app icon + splash from resources/
+        run: |
+          npm install -D @capacitor/assets --legacy-peer-deps
+          npx capacitor-assets generate --android \
+            --iconBackgroundColor '#FEC406' --iconBackgroundColorDark '#FEC406' \
+            --splashBackgroundColor '#FFFFFF' --splashBackgroundColorDark '#FFFFFF'
+
+      # Android 12+ ignores the splash.png and shows its own splash (app icon on a
+      # dark/default background). This makes it white with the NESH Partners logo.
+      - name: White + green Android 12 splash theme
+        run: |
+          mkdir -p android/app/src/main/res/drawable-nodpi
+          cp resources/splash_logo.png android/app/src/main/res/drawable-nodpi/splash_logo.png
+          python3 - << 'PYEOF'
+          import re, glob
+          for path in glob.glob('android/app/src/main/res/values*/styles.xml'):
+              s = open(path).read()
+              m = re.search(r'<style name="AppTheme\.NoActionBarLaunch"[^>]*>.*?</style>', s, re.S)
+              if not m or 'Theme.SplashScreen' not in m.group(0):
+                  print('skip', path); continue
+              post = re.search(r'name="postSplashScreenTheme">([^<]+)<', m.group(0))
+              post = post.group(1) if post else '@style/AppTheme.NoActionBar'
+              block = ('<style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n'
+                       '        <item name="windowSplashScreenBackground">#FFFFFF</item>\n'
+                       '        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_logo</item>\n'
+                       '        <item name="postSplashScreenTheme">' + post + '</item>\n'
+                       '        <item name="android:background">@drawable/splash</item>\n'
+                       '    </style>')
+              open(path, 'w').write(s.replace(m.group(0), block))
+              print('patched', path)
+          PYEOF
+
+      # The black strip at the top of the screen is Android's status bar. Make it white
+      # with dark icons (clock, battery, signal) so it blends into the app.
+      # To use green instead: STATUS_BG=#16A34A and STATUS_LIGHT=false.
+      - name: White status bar
+        env:
+          STATUS_BG: '#FFFFFF'
+          STATUS_LIGHT: 'true'
+        run: |
+          python3 - << 'PYEOF'
+          import re, glob, os, json
+          bg = os.environ['STATUS_BG']; light = os.environ['STATUS_LIGHT']
+          items = ('\n        <item name="android:statusBarColor">' + bg + '</item>'
+                   '\n        <item name="android:windowLightStatusBar">' + light + '</item>'
+                   '\n        <item name="android:windowBackground">' + bg + '</item>')
+          for path in glob.glob('android/app/src/main/res/values*/styles.xml'):
+              s = open(path).read()
+              m = re.search(r'<style name="AppTheme\.NoActionBar"[^>]*>.*?</style>', s, re.S)
+              if not m or 'android:statusBarColor' in m.group(0):
+                  print('skip', path); continue
+              block = m.group(0).replace('</style>', items.lstrip('\n') .join(['','']) if False else items + '\n    </style>', 1)
+              open(path, 'w').write(s.replace(m.group(0), block))
+              print('patched', path)
+          cfg = json.load(open('capacitor.config.json'))
+          cfg['backgroundColor'] = bg
+          json.dump(cfg, open('capacitor.config.json', 'w'), indent=2)
+          PYEOF
+
+      - name: Add Firebase config to the Android project
+        # google-services.json must be the one Firebase generates for the
+        # com.yourcompany.neshapp package (see note at the top of this file).
+        run: |
+          cp google-services.json android/app/google-services.json
+
+          if ! grep -q "com.google.gms:google-services" android/build.gradle; then
+            sed -i "/dependencies {/a\\        classpath 'com.google.gms:google-services:4.4.2'" android/build.gradle
+          fi
+
+          if ! grep -q "apply plugin: 'com.google.gms.google-services'" android/app/build.gradle; then
+            echo "apply plugin: 'com.google.gms.google-services'" >> android/app/build.gradle
+          fi
+
+      - name: Add Firebase Messaging and AndroidX dependencies
+        run: |
+          if ! grep -q "firebase-messaging" android/app/build.gradle; then
+            sed -i "/dependencies {/a\\    implementation 'com.google.firebase:firebase-messaging:23.4.0'\n    implementation 'androidx.annotation:annotation:1.7.1'" android/app/build.gradle
+          fi
+          # WorkManager powers LocationHealthCheckWorker (see the native
+          # sources step below) — the periodic job that notices when
+          # BackgroundGeolocation's service has died (OEM battery killer,
+          # low-memory kill — the cases stopWithTask="false" alone doesn't
+          # cover) and prompts the driver to resume instead of silently
+          # sitting offline until they happen to reopen the app themselves.
+          if ! grep -q "androidx.work:work-runtime" android/app/build.gradle; then
+            sed -i "/dependencies {/a\\    implementation 'androidx.work:work-runtime:2.9.0'" android/app/build.gradle
+          fi
+
+      - name: Add custom alert sounds (order + ride)
+        # Both sound files are needed since a single app now handles both
+        # kinds of alerts.
+        run: |
+          mkdir -p android/app/src/main/res/raw
+          cp order_alert.mp3 android/app/src/main/res/raw/order_alert.mp3
+          cp ride_alert.mp3 android/app/src/main/res/raw/ride_alert.mp3
+
+      - name: Add native alert-handling classes
+        # android/ is regenerated fresh every build, so all Java files are
+        # rewritten here every time rather than committed and edited by
+        # hand. AlertFcmService/RingingService/RingingActivity are shared
+        # by BOTH portals; MainActivity routes to driver.html or
+        # partner.html depending on which kind of alert was tapped.
+        run: |
+          PKG_PATH="android/app/src/main/java/com/yourcompany/neshapp"
+          mkdir -p "$PKG_PATH"
+
+          cat > "$PKG_PATH/AppState.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          // Tracks whether an Activity of this app is currently visible, so
+          // AlertFcmService can decide whether to hand an alert to the
+          // already-open web app (in-app popup/ring) or start the native
+          // full-screen ringing screen instead. NOTE: this is app-wide, not
+          // per-portal — if you want a ride alert to still ring natively
+          // while the partner portal is open (or vice versa), this flag
+          // needs to be made portal-aware.
+          public class AppState {
+              public static volatile boolean isForeground = false;
+          }
+          EOF
+
+          # Small SharedPreferences-backed store, written from driver.html
+          # (setOnlineState() on every online/offline toggle,
+          # recordHeartbeat() on every location fix) and read from
+          # LocationHealthCheckWorker/BootCompletedReceiver below. Plain
+          # SharedPreferences (not Firebase) on purpose — it has to be
+          # readable even when the app process was fully killed and there's
+          # no WebView/JS/network available yet to ask Firebase anything.
+          cat > "$PKG_PATH/DriverTrackingPlugin.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.location.LocationManager;
+          import android.os.Build;
+          import android.provider.Settings;
+          import com.getcapacitor.JSObject;
+          import androidx.work.ExistingPeriodicWorkPolicy;
+          import androidx.work.PeriodicWorkRequest;
+          import androidx.work.WorkManager;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.util.concurrent.TimeUnit;
+          import android.content.Intent;
+          import androidx.core.content.ContextCompat;
+
+          // JS usage (see driver.html):
+          //   window.Capacitor.Plugins.DriverTrackingPlugin.setOnlineState({ online: true/false })
+          //   window.Capacitor.Plugins.DriverTrackingPlugin.recordHeartbeat()
+          @CapacitorPlugin(name = "DriverTrackingPlugin")
+          public class DriverTrackingPlugin extends Plugin {
+              public static final String PREFS_NAME = "nesh_driver_tracking";
+              public static final String KEY_ONLINE = "should_be_online";
+              public static final String KEY_HEARTBEAT = "last_heartbeat_ms";
+              public static final String KEY_USERNAME = "driver_username";
+              // Driver profile copy for the native (WebView-free) accept in RideAlertActivity.
+              public static final String KEY_DRIVER_NAME = "driver_name";
+              public static final String KEY_DRIVER_PHONE = "driver_phone";
+              public static final String KEY_DRIVER_VEHICLE = "driver_vehicle_number";
+              // Last time NativeLocationService itself uploaded a fix (while the web app was gone).
+              public static final String KEY_NATIVE_UPLOAD = "last_native_upload_ms";
+              private static final String HEALTH_CHECK_WORK_NAME = "nesh_location_health_check";
+
+              @PluginMethod
+              public void setOnlineState(PluginCall call) {
+                  boolean online = call.getBoolean("online", false);
+                  String username = call.getString("username", "");
+                  SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, 0 /* MODE_PRIVATE */);
+                  SharedPreferences.Editor editor = prefs.edit().putBoolean(KEY_ONLINE, online);
+                  if (online) editor.putLong(KEY_HEARTBEAT, System.currentTimeMillis());
+                  if (username != null && !username.isEmpty()) editor.putString(KEY_USERNAME, username);
+                  editor.apply();
+
+                  // Native location uploader: keeps taxi_drivers/{id}/location fresh in Firebase after the app is swiped
+                  // away (the WebView - and with it driver.html's own Firebase writes - is destroyed then).
+                  // Started here, while the app is on screen, because Android only allows starting a foreground
+                  // service from the foreground.
+                  try {
+                      Intent locationService = new Intent(getContext(), NativeLocationService.class);
+                      String savedUser = prefs.getString(KEY_USERNAME, "");
+                      if (online && savedUser != null && !savedUser.isEmpty()) {
+                          ContextCompat.startForegroundService(getContext(), locationService);
+                      } else {
+                          getContext().stopService(locationService);
+                      }
+                  } catch (Exception e) {
+                      // never let the uploader break the normal go-online / go-offline flow
+                  }
+
+                  WorkManager workManager = WorkManager.getInstance(getContext());
+                  if (online) {
+                      // Minimum WorkManager periodic interval is 15 minutes —
+                      // this is a safety net for the rare case where the
+                      // foreground service itself got killed (OEM battery
+                      // manager, low memory), not the normal update path
+                      // (that's BackgroundGeolocation's own 60s heartbeat /
+                      // 15m distanceFilter, unaffected by this).
+                      PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(
+                          LocationHealthCheckWorker.class, 15, TimeUnit.MINUTES
+                      ).build();
+                      workManager.enqueueUniquePeriodicWork(
+                          HEALTH_CHECK_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request
+                      );
+                  } else {
+                      workManager.cancelUniqueWork(HEALTH_CHECK_WORK_NAME);
+                  }
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void saveDriverProfile(PluginCall call) {
+                  String username = call.getString("username", "");
+                  String name = call.getString("name", "");
+                  if (username == null || username.isEmpty() || name == null || name.isEmpty()) { call.resolve(); return; }
+                  getContext().getSharedPreferences(PREFS_NAME, 0).edit()
+                      .putString(KEY_USERNAME, username)
+                      .putString(KEY_DRIVER_NAME, name)
+                      .putString(KEY_DRIVER_PHONE, call.getString("phone", ""))
+                      .putString(KEY_DRIVER_VEHICLE, call.getString("vehicleNumber", ""))
+                      .apply();
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void recordHeartbeat(PluginCall call) {
+                  getContext().getSharedPreferences(PREFS_NAME, 0)
+                      .edit().putLong(KEY_HEARTBEAT, System.currentTimeMillis()).apply();
+                  call.resolve();
+              }
+
+              // true = the phone's location service (GPS/network) is switched on. driver.html shows a
+              // "GPS is off" banner when this says false while the driver is online.
+              @PluginMethod
+              public void isLocationEnabled(PluginCall call) {
+                  boolean enabled = true;
+                  try {
+                      LocationManager lm = (LocationManager) getContext().getSystemService(Context.LOCATION_SERVICE);
+                      if (lm != null) {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                              enabled = lm.isLocationEnabled();
+                          } else {
+                              enabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                                  || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+                          }
+                      }
+                  } catch (Exception e) {
+                      enabled = true;   // can't tell -> don't show a false warning
+                  }
+                  JSObject ret = new JSObject();
+                  ret.put("enabled", enabled);
+                  call.resolve(ret);
+              }
+
+              // Opens the system Location settings screen (for the "Turn on GPS" button).
+              @PluginMethod
+              public void openLocationSettings(PluginCall call) {
+                  try {
+                      Intent i = new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS);
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(i);
+                  } catch (Exception ignored) { }
+                  call.resolve();
+              }
+          }
+          EOF
+
+          # Uploads this driver's location to Firebase from NATIVE code, so it keeps working after the app is
+          # swiped away from Recents (see the comment at the top of the class for the full reason).
+          cat > "$PKG_PATH/NativeLocationService.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.ServiceInfo;
+          import android.location.Location;
+          import android.location.LocationListener;
+          import android.location.LocationManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import androidx.annotation.Nullable;
+          import androidx.core.app.NotificationCompat;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import java.util.Locale;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          // Keeps taxi_drivers/{id}/location fresh in Firebase EVEN AFTER THE APP IS SWIPED AWAY.
+          //
+          // Why this exists: @capgo/background-geolocation's own service keeps running after a swipe
+          // (stopWithTask=false), but it hands every fix to JavaScript, and the JS that writes to Firebase
+          // (handleDriverLocationFix + the 60s heartbeat in driver.html) lives in the WebView, which Android
+          // destroys together with the Activity. So the GPS kept running and nothing was uploaded.
+          //
+          // This service does its own GPS + a plain HTTPS write to the Realtime Database REST API (same node and
+          // same fields the JS writes), with no WebView involved. It only uploads while the web app is NOT
+          // doing it (Activity not visible AND no JS heartbeat for 90s), so there are no duplicate writes.
+          // Started/stopped from DriverTrackingPlugin.setOnlineState().
+          public class NativeLocationService extends Service implements LocationListener {
+              private static final String CHANNEL_ID = "nesh_native_location";
+              private static final int NOTIFICATION_ID = 9102;
+              private static final String DB_URL = "https://texi-and-food-default-rtdb.firebaseio.com";
+              private static final long TICK_MS = 30 * 1000L;
+              private static final long JS_ALIVE_MS = 90 * 1000L;          // JS wrote a heartbeat this recently -> it owns the upload (JS beats every 60s; 90s leaves room for a throttled background timer)
+              private static final long MIN_UPLOAD_GAP_MS = 10 * 1000L;    // same throttle as driver.html
+              private static final long HEARTBEAT_MS = 55 * 1000L;         // re-write last fix when parked (driver.html does 60s)
+              private static final long ONLINE_CHECK_MS = 3 * 60 * 1000L;  // safety: stop if Firebase says the driver is offline
+
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final ExecutorService executor = Executors.newSingleThreadExecutor();
+              private boolean hasFix = false;
+              private double lastLat = 0;
+              private double lastLng = 0;
+              private long lastGpsAt = 0;
+              private long lastUploadAt = 0;
+              private long lastOnlineCheckAt = 0;
+
+              private final Runnable ticker = new Runnable() {
+                  @Override
+                  public void run() {
+                      long now = System.currentTimeMillis();
+                      if (now - lastUploadAt >= HEARTBEAT_MS) maybeUpload(true);
+                      if (now - lastOnlineCheckAt >= ONLINE_CHECK_MS) {
+                          lastOnlineCheckAt = now;
+                          checkStillOnline();
+                      }
+                      handler.postDelayed(this, TICK_MS);
+                  }
+              };
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  SharedPreferences prefs = getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0);
+                  String user = prefs.getString(DriverTrackingPlugin.KEY_USERNAME, "");
+                  boolean online = prefs.getBoolean(DriverTrackingPlugin.KEY_ONLINE, false);
+                  if (!online || user == null || user.isEmpty()) {
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  try {
+                      startInForeground();
+                  } catch (Exception e) {
+                      // e.g. Android refused a foreground start from the background - give up quietly
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  lastOnlineCheckAt = System.currentTimeMillis();   // first Firebase online-check in 3 min, not immediately
+                  startLocationUpdates();
+                  handler.removeCallbacks(ticker);
+                  handler.postDelayed(ticker, TICK_MS);
+                  return START_STICKY;
+              }
+
+              private void startInForeground() {
+                  NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
+                      NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Live location", NotificationManager.IMPORTANCE_LOW);
+                      channel.setShowBadge(false);
+                      manager.createNotificationChannel(channel);
+                  }
+                  Intent open = new Intent(this, MainActivity.class);
+                  open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) piFlags |= PendingIntent.FLAG_IMMUTABLE;
+                  PendingIntent pi = PendingIntent.getActivity(this, 0, open, piFlags);
+                  Notification n = new NotificationCompat.Builder(this, CHANNEL_ID)
+                      .setContentTitle("NESH Driver - Online")
+                      .setContentText("Your location stays live so you keep receiving orders.")
+                      .setSmallIcon(getApplicationInfo().icon)
+                      .setOngoing(true)
+                      .setPriority(NotificationCompat.PRIORITY_LOW)
+                      .setContentIntent(pi)
+                      .build();
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+                  } else {
+                      startForeground(NOTIFICATION_ID, n);
+                  }
+              }
+
+              private void startLocationUpdates() {
+                  LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+                  if (lm == null) return;
+                  try { lm.removeUpdates(this); } catch (Exception ignored) { }
+                  try {
+                      if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                          lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 10000L, 15f, this, Looper.getMainLooper());
+                      }
+                  } catch (Exception ignored) { }
+                  try {
+                      if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                          lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 20000L, 50f, this, Looper.getMainLooper());
+                      }
+                  } catch (Exception ignored) { }
+                  // Seed with the last known position so a parked driver is uploaded right away.
+                  if (!hasFix) {
+                      try {
+                          Location seed = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                          if (seed == null) seed = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+                          if (seed != null) {
+                              lastLat = seed.getLatitude();
+                              lastLng = seed.getLongitude();
+                              hasFix = true;
+                          }
+                      } catch (Exception ignored) { }
+                  }
+              }
+
+              @Override
+              public void onLocationChanged(Location loc) {
+                  if (loc == null) return;
+                  boolean isGps = LocationManager.GPS_PROVIDER.equals(loc.getProvider());
+                  long now = System.currentTimeMillis();
+                  if (!isGps && now - lastGpsAt < 60 * 1000L) return;   // prefer GPS while it is delivering
+                  if (isGps) lastGpsAt = now;
+                  lastLat = loc.getLatitude();
+                  lastLng = loc.getLongitude();
+                  hasFix = true;
+                  maybeUpload(false);
+              }
+
+              private void maybeUpload(boolean force) {
+                  if (!hasFix) return;
+                  SharedPreferences prefs = getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0);
+                  if (!prefs.getBoolean(DriverTrackingPlugin.KEY_ONLINE, false)) {
+                      stopSelf();
+                      return;
+                  }
+                  long now = System.currentTimeMillis();
+                  // Phone's location switch is OFF: the last fix is not trustworthy, don't keep re-stamping it as fresh.
+                  if (!isLocationOn()) return;
+                  // The web app is alive and writing (screen on, or backgrounded with its WebView still running): stay out of the way.
+                  if (AppState.isForeground || now - prefs.getLong(DriverTrackingPlugin.KEY_HEARTBEAT, 0) < JS_ALIVE_MS) return;
+                  if (!force && now - lastUploadAt < MIN_UPLOAD_GAP_MS) return;
+                  final String user = prefs.getString(DriverTrackingPlugin.KEY_USERNAME, "");
+                  if (user == null || user.isEmpty()) return;
+                  lastUploadAt = now;
+                  final double lat = lastLat;
+                  final double lng = lastLng;
+                  final long ts = now;
+                  executor.execute(new Runnable() {
+                      @Override
+                      public void run() { putLocation(user, lat, lng, ts); }
+                  });
+              }
+
+              private boolean isLocationOn() {
+                  try {
+                      LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+                      if (lm == null) return true;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return lm.isLocationEnabled();
+                      return lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+                  } catch (Exception e) {
+                      return true;   // can't tell -> behave as before
+                  }
+              }
+
+              private void putLocation(String user, double lat, double lng, long ts) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = open(DB_URL + "/taxi_drivers/" + enc(user) + "/location.json", "PUT");
+                      c.setDoOutput(true);
+                      c.setRequestProperty("Content-Type", "application/json");
+                      byte[] body = String.format(Locale.US, "{\"lat\":%.7f,\"lng\":%.7f,\"updatedAt\":%d}", lat, lng, ts).getBytes("UTF-8");
+                      c.setFixedLengthStreamingMode(body.length);
+                      OutputStream os = c.getOutputStream();
+                      os.write(body);
+                      os.close();
+                      int code = c.getResponseCode();
+                      if (code >= 200 && code < 300) {
+                          getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0)
+                              .edit().putLong(DriverTrackingPlugin.KEY_NATIVE_UPLOAD, ts).apply();
+                      }
+                  } catch (Exception ignored) {
+                      // no network right now - the next tick tries again
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+
+              // If the driver went offline some other way (operator, another device) don't keep a ghost service alive.
+              private void checkStillOnline() {
+                  SharedPreferences prefs = getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0);
+                  final String user = prefs.getString(DriverTrackingPlugin.KEY_USERNAME, "");
+                  if (user == null || user.isEmpty()) return;
+                  executor.execute(new Runnable() {
+                      @Override
+                      public void run() {
+                          HttpURLConnection c = null;
+                          try {
+                              c = open(DB_URL + "/taxi_drivers/" + enc(user) + "/isOnline.json", "GET");
+                              if (c.getResponseCode() == 200) {
+                                  String body = readAll(c.getInputStream()).trim();
+                                  if ("false".equals(body)) {
+                                      getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0)
+                                          .edit().putBoolean(DriverTrackingPlugin.KEY_ONLINE, false).apply();
+                                      handler.post(new Runnable() {
+                                          @Override
+                                          public void run() { stopSelf(); }
+                                      });
+                                  }
+                              }
+                          } catch (Exception ignored) {
+                          } finally {
+                              if (c != null) c.disconnect();
+                          }
+                      }
+                  });
+              }
+
+              private HttpURLConnection open(String url, String method) throws Exception {
+                  HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                  c.setRequestMethod(method);
+                  c.setConnectTimeout(8000);
+                  c.setReadTimeout(8000);
+                  return c;
+              }
+
+              private static String enc(String s) {
+                  try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; }
+              }
+
+              private static String readAll(InputStream in) throws Exception {
+                  ByteArrayOutputStream out = new ByteArrayOutputStream();
+                  byte[] buf = new byte[256];
+                  int n;
+                  while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                  in.close();
+                  return out.toString("UTF-8");
+              }
+
+              @Override
+              public void onDestroy() {
+                  handler.removeCallbacks(ticker);
+                  try {
+                      LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+                      if (lm != null) lm.removeUpdates(this);
+                  } catch (Exception ignored) { }
+                  executor.shutdown();
+                  super.onDestroy();
+              }
+
+              @Override
+              public void onProviderEnabled(String provider) {
+                  startLocationUpdates();
+              }
+
+              @Override
+              public void onProviderDisabled(String provider) { }
+
+              @Override
+              @SuppressWarnings("deprecation")
+              public void onStatusChanged(String provider, int status, Bundle extras) { }
+
+              @Nullable
+              @Override
+              public IBinder onBind(Intent intent) { return null; }
+          }
+          EOF
+
+          # Runs roughly every 15 minutes (WorkManager's own minimum — see
+          # DriverTrackingPlugin above) while the driver should be online.
+          # Does NOT touch location itself — it only checks whether a fresh
+          # heartbeat has arrived recently and, if not (tracking silently
+          # died — OEM battery kill, low-memory kill), raises a normal
+          # notification asking the driver to reopen the app.
+          #
+          # Deliberately does NOT try to restart BackgroundGeolocation's
+          # service directly from here: Android blocks starting an Activity
+          # from a background Worker (no exemption applies here, unlike
+          # BOOT_COMPLETED below), and guessing at the plugin's internal
+          # Intent contract to poke its service directly — without its
+          # source available to confirm the extras it expects — risks a
+          # "restart" that either crashes or silently no-ops, which is
+          # worse than a driver getting a tap-to-resume notification. A
+          # tapped notification IS an Android-trusted trigger, so it can
+          # reliably launch MainActivity, and driver.html's own startup
+          # code already knows how to resume tracking correctly from there
+          # (same nesh_driver_online_* check used on every normal app open).
+          cat > "$PKG_PATH/LocationHealthCheckWorker.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import androidx.core.app.NotificationCompat;
+          import androidx.work.Worker;
+          import androidx.work.WorkerParameters;
+          import androidx.annotation.NonNull;
+
+          public class LocationHealthCheckWorker extends Worker {
+              private static final long STALE_THRESHOLD_MS = 4 * 60 * 1000; // 4 min — a bit above the 3-min matching threshold in driver.html so a driver isn't notified for a gap that hasn't actually cost them anything yet
+              private static final String CHANNEL_ID = "location_health_check";
+              private static final int NOTIFICATION_ID = 9101;
+
+              public LocationHealthCheckWorker(@NonNull Context context, @NonNull WorkerParameters params) {
+                  super(context, params);
+              }
+
+              @NonNull
+              @Override
+              public Result doWork() {
+                  Context context = getApplicationContext();
+                  SharedPreferences prefs = context.getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0);
+                  boolean shouldBeOnline = prefs.getBoolean(DriverTrackingPlugin.KEY_ONLINE, false);
+                  if (!shouldBeOnline) return Result.success();
+
+                  long lastHeartbeat = Math.max(prefs.getLong(DriverTrackingPlugin.KEY_HEARTBEAT, 0), prefs.getLong(DriverTrackingPlugin.KEY_NATIVE_UPLOAD, 0)); // native uploads count too
+                  long age = System.currentTimeMillis() - lastHeartbeat;
+                  if (age < STALE_THRESHOLD_MS) return Result.success(); // tracking is fine, nothing to do
+
+                  showResumeNotification(context);
+                  return Result.success();
+              }
+
+              private void showResumeNotification(Context context) {
+                  NotificationManager manager = context.getSystemService(NotificationManager.class);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
+                      NotificationChannel channel = new NotificationChannel(
+                          CHANNEL_ID, "Location Tracking", NotificationManager.IMPORTANCE_HIGH
+                      );
+                      manager.createNotificationChannel(channel);
+                  }
+
+                  Intent activityIntent = new Intent(context, MainActivity.class);
+                  activityIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+                  PendingIntent pendingIntent = PendingIntent.getActivity(context, 0, activityIntent, flags);
+
+                  NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+                      .setContentTitle("Location tracking paused")
+                      .setContentText("Tap to resume sharing your location and keep receiving orders.")
+                      .setPriority(NotificationCompat.PRIORITY_HIGH)
+                      .setAutoCancel(true)
+                      .setContentIntent(pendingIntent);
+                  // Uses the launcher icon as a safe default — swap in a
+                  // dedicated small icon resource later if you want one.
+                  builder.setSmallIcon(context.getApplicationInfo().icon);
+
+                  if (manager != null) manager.notify(NOTIFICATION_ID, builder.build());
+              }
+          }
+          EOF
+
+          # Relaunches MainActivity after a phone reboot if the driver was
+          # online when it restarted — BOOT_COMPLETED is one of the few
+          # background contexts Android explicitly allows starting an
+          # Activity from, so this (unlike the Worker above) CAN silently
+          # bring the app back without waiting for a notification tap.
+          # driver.html's own startup code (the nesh_driver_online_* check
+          # that already runs on every normal app open) is what actually
+          # resumes tracking once MainActivity/the WebView loads — this
+          # receiver's only job is getting that code to run again.
+          cat > "$PKG_PATH/BootCompletedReceiver.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+
+          public class BootCompletedReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
+
+                  SharedPreferences prefs = context.getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0);
+                  boolean shouldBeOnline = prefs.getBoolean(DriverTrackingPlugin.KEY_ONLINE, false);
+                  if (!shouldBeOnline) return;
+
+                  Intent launch = new Intent(context, MainActivity.class);
+                  launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  context.startActivity(launch);
+              }
+          }
+          EOF
+
+          cat > "$PKG_PATH/MainActivity.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.content.ContentResolver;
+          import android.content.Intent;
+          import android.media.AudioAttributes;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(RingControlPlugin.class);
+                  registerPlugin(ApkInstallerPlugin.class);
+                  registerPlugin(DriverTrackingPlugin.class);
+                  super.onCreate(savedInstanceState);
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationManager manager = getSystemService(NotificationManager.class);
+                      AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_ALARM)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                          .build();
+
+                      Uri orderUri = Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/raw/order_alert");
+                      NotificationChannel legacyChannel = new NotificationChannel(
+                          "order_alerts", "Order Alerts", NotificationManager.IMPORTANCE_HIGH
+                      );
+                      legacyChannel.setSound(orderUri, audioAttributes);
+                      legacyChannel.enableVibration(true);
+                      legacyChannel.setVibrationPattern(new long[]{0, 800, 300, 800, 300, 800, 300, 800});
+                      legacyChannel.setBypassDnd(true);
+                      manager.createNotificationChannel(legacyChannel);
+
+                      // Vibration-only alert for "pickup ready" pings to a
+                      // delivery driver who already accepted the job — no
+                      // sound, just one long buzz, so it reads as a nudge
+                      // rather than a full alarm. setSound(null, null) is
+                      // what actually silences it; the worker's per-message
+                      // "sound" field in the FCM payload can't override a
+                      // channel's sound once the channel exists, which is
+                      // why this needs its own channel instead of reusing
+                      // order_alerts.
+                      NotificationChannel pickupReadyChannel = new NotificationChannel(
+                          "pickup_ready_alerts", "Pickup Ready Alerts", NotificationManager.IMPORTANCE_HIGH
+                      );
+                      pickupReadyChannel.setSound(null, null);
+                      pickupReadyChannel.enableVibration(true);
+                      pickupReadyChannel.setVibrationPattern(new long[]{0, 1000});
+                      pickupReadyChannel.setBypassDnd(true);
+                      manager.createNotificationChannel(pickupReadyChannel);
+                  }
+
+                  applyLockScreenMode(getIntent());
+                  handleIncomingIntent(getIntent());
+              }
+
+              // Launched from a ride/delivery alert (RingingService sets "lockscreen"):
+              // show this Activity ON TOP of the lock screen and wake the screen, so the
+              // driver sees the ride popup and can accept/reject without unlocking
+              // (Uber-style). A normal launch from the icon turns it back off.
+              private final android.os.Handler lockHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+              private final Runnable lockRelease = new Runnable() {
+                  @Override public void run() { releaseOverLockScreen(); }
+              };
+
+              private void setOverLockScreen(boolean on) {
+                  if (Build.VERSION.SDK_INT >= 27) {
+                      setShowWhenLocked(on);
+                      setTurnScreenOn(on);
+                  } else {
+                      int f = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
+                      if (on) getWindow().addFlags(f); else getWindow().clearFlags(f);
+                  }
+              }
+
+              public void releaseOverLockScreenFromJs() {
+                  runOnUiThread(new Runnable() { @Override public void run() { releaseOverLockScreen(); } });
+              }
+
+              // Stop showing over the lock screen. If the phone is still locked, push the app behind the
+              // lock screen so nobody can use it without unlocking.
+              private void releaseOverLockScreen() {
+                  try {
+                      android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                      boolean locked = km != null && km.isKeyguardLocked();
+                      setOverLockScreen(false);
+                      if (locked) moveTaskToBack(true);
+                  } catch (Exception ignored) {}
+              }
+
+              private void applyLockScreenMode(Intent intent) {
+                  boolean on = intent != null && intent.getBooleanExtra("lockscreen", false);
+                  setOverLockScreen(on);
+                  // Safety net: if nobody accepts/rejects (ride timed out, cancelled, driver walked away),
+                  // don't leave the app open over the lock screen for more than 2 minutes.
+                  lockHandler.removeCallbacks(lockRelease);
+                  if (on) lockHandler.postDelayed(lockRelease, 120000L);
+              }
+
+              // Accept from the native popup: if the phone is locked, ask for the PIN / pattern / fingerprint
+              // right away (the accept itself runs in the page meanwhile), so the whole app is never usable
+              // over the lock screen. Shared with RingControlPlugin.requireUnlock via unlockInFlight.
+              public static volatile boolean unlockInFlight = false;
+              private boolean pendingUnlock = false;
+
+              private void runPendingUnlock() {
+                  if (!pendingUnlock) return;
+                  pendingUnlock = false;
+                  lockHandler.postDelayed(new Runnable() {
+                      @Override public void run() { startUnlock(); }
+                  }, 200L);
+              }
+
+              private void startUnlock() {
+                  if (Build.VERSION.SDK_INT < 27) return;
+                  try {
+                      android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                      if (km == null || !km.isKeyguardLocked() || unlockInFlight) return;
+                      unlockInFlight = true;
+                      km.requestDismissKeyguard(this, new android.app.KeyguardManager.KeyguardDismissCallback() {
+                          @Override public void onDismissSucceeded() { unlockInFlight = false; setOverLockScreen(false); }
+                          @Override public void onDismissCancelled() { unlockInFlight = false; setOverLockScreen(false); }
+                          @Override public void onDismissError() { unlockInFlight = false; setOverLockScreen(false); }
+                      });
+                  } catch (Exception e) {
+                      unlockInFlight = false;
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  lockHandler.removeCallbacks(lockRelease);
+                  unlockInFlight = false;
+                  super.onDestroy();
+              }
+
+              @Override
+              public void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  applyLockScreenMode(intent);
+                  handleIncomingIntent(intent);
+              }
+
+              @Override
+              public void onResume() {
+                  super.onResume();
+                  AppState.isForeground = true;
+                  runPendingUnlock();
+                  // NOTE: opening the app by itself does NOT stop
+                  // RingingService any more — only an explicit accept/
+                  // reject/skip action (via the RingControl plugin, called
+                  // from driver.html/partner.html's own action handlers)
+                  // or RingingService's own 30-second timeout clears the
+                  // ringing notification. See RingControlPlugin.java.
+              }
+
+              @Override
+              public void onPause() {
+                  super.onPause();
+                  AppState.isForeground = false;
+              }
+
+              // If this launch came from the native ringing screen (user
+              // tapped Accept/Reject/Open while the app was closed), first
+              // navigate the WebView to the right portal page, then forward
+              // the action into that page's own JS once it has finished
+              // loading. window.handleNativeRideAction (used for both
+              // "ride" and "delivery" kinds — driver.html's own
+              // handlePopupItemAction already branches on the kind
+              // argument) / window.handleNativeOrderAction (used for
+              // "order") self-retry until the page's own script is ready,
+              // so exact WebView load timing doesn't matter.
+              //
+              // "kind" is one of "ride" / "delivery" / "order" and comes
+              // straight from RingingActivity, which itself derived it from
+              // the FCM push's "type" field (new_ride / new_delivery /
+              // new_order). The three kinds need different id formats:
+              //   ride     -> plain rideId
+              //   delivery -> composite "restId::orderId" (that's the exact
+              //               format driver.html's handlePopupDeliveryAction
+              //               expects — see RingingActivity for where this
+              //               composite id gets built)
+              //   order    -> plain orderId
+              private static String lastAlertKey = "";
+              private static long lastAlertAt = 0;
+
+              private void handleIncomingIntent(Intent intent) {
+                  if (intent == null) return;
+                  String kind = intent.getStringExtra("kind");
+                  String action = intent.getStringExtra("action");
+                  String id = intent.getStringExtra("id");
+                  if (kind == null || action == null) return;
+
+                  // Same alert delivered twice within a few seconds (e.g. lock-screen intent + direct
+                  // start) - only handle it once.
+                  String alertKey = kind + "|" + action + "|" + (id != null ? id : "");
+                  long nowMs = System.currentTimeMillis();
+                  if (alertKey.equals(lastAlertKey) && nowMs - lastAlertAt < 8000L) return;
+                  lastAlertKey = alertKey;
+                  lastAlertAt = nowMs;
+                  if ("accept".equals(action) || "accepted".equals(action)) {
+                      pendingUnlock = true;
+                      if (AppState.isForeground) runPendingUnlock();
+                  }
+
+                  boolean isDriverSide = "ride".equals(kind) || "delivery".equals(kind);
+                  // Optional job details JSON (see Worker "payload"). Passed as a properly escaped JS string
+                  // literal (JSONObject.quote) - driver.html parses it and shows the card instantly.
+                  String payload = intent.getStringExtra("payload");
+                  final String payloadArg = (isDriverSide && payload != null && !payload.isEmpty())
+                      ? "," + org.json.JSONObject.quote(payload) : "";
+                  String page = isDriverSide ? "driver.html" : "partner.html";
+                  String jsFunction = isDriverSide ? "handleNativeRideAction" : "handleNativeOrderAction";
+
+                  getBridge().getWebView().post(() -> {
+                      // A bare filename like "partner.html" gets treated by
+                      // WebView.loadUrl() as its own domain (loads
+                      // http://partner.html/ and fails with
+                      // ERR_CLEARTEXT_NOT_PERMITTED) instead of a path
+                      // inside the app. Capacitor serves the app's www/
+                      // folder from https://localhost/ by default, so the
+                      // full origin has to be included explicitly.
+                      // Already on the right page (driver is using the app)? Do not reload it - just hand
+                      // the alert to the page, so an ongoing ride screen is not wiped by a new request.
+                      String curUrl = getBridge().getWebView().getUrl();
+                      boolean alreadyThere = curUrl != null && curUrl.contains("/" + page);
+                      if (!alreadyThere) getBridge().getWebView().loadUrl("https://localhost/" + page);
+                      String js = "(function retry(){"
+                          + "if (window." + jsFunction + ") {"
+                          + "window." + jsFunction + "("
+                          + jsString(action) + "," + jsString(id != null ? id : "") + "," + jsString(kind) + payloadArg
+                          + ");"
+                          + "} else { setTimeout(retry, 300); } })();";
+                      getBridge().getWebView().postDelayed(() ->
+                          getBridge().getWebView().evaluateJavascript(js, null), alreadyThere ? 0 : 400);
+                  });
+              }
+
+              private String jsString(String s) {
+                  return "'" + s.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'") + "'";
+              }
+          }
+          EOF
+
+          cat > "$PKG_PATH/RingControlPlugin.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.content.Intent;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          // Lets driver.html/partner.html tell the native side "the person
+          // just accepted/rejected/skipped this alert from inside the
+          // app" — the ONLY in-app trigger that should stop RingingService
+          // early. Opening the app by itself does not call this; the
+          // service otherwise only stops via its own 30-second timeout
+          // (see RingingService) so it matches the Cloudflare Worker's
+          // escalation window, after which the ride/order may already be
+          // offered to another driver.
+          //
+          // JS usage: window.Capacitor.Plugins.RingControl.stopRinging()
+          @CapacitorPlugin(name = "RingControl")
+          public class RingControlPlugin extends Plugin {
+              @PluginMethod
+              public void stopRinging(PluginCall call) {
+                  getContext().stopService(new Intent(getContext(), RingingService.class));
+                  call.resolve();
+              }
+
+              // Operator Panel: is "Display over other apps" allowed? Without it the
+              // full-screen alert only opens while the phone is locked.
+              @PluginMethod
+              public void canShowOverApps(PluginCall call) {
+                  JSObject r = new JSObject();
+                  r.put("granted", android.os.Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(getContext()));
+                  call.resolve(r);
+              }
+
+              // Opens the system "Display over other apps" screen for this app.
+              @PluginMethod
+              public void requestOverlayPermission(PluginCall call) {
+                  try {
+                      Intent i = new Intent(
+                          android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                          android.net.Uri.parse("package:" + getContext().getPackageName())
+                      );
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(i);
+                  } catch (Exception ignored) {}
+                  call.resolve();
+              }
+
+              // Android 14+: is the "Full-screen notifications" permission on? (Always true below 14.)
+              @PluginMethod
+              public void canUseFullScreenIntent(PluginCall call) {
+                  JSObject r = new JSObject();
+                  boolean ok = true;
+                  if (android.os.Build.VERSION.SDK_INT >= 34) {
+                      android.app.NotificationManager nm = getContext().getSystemService(android.app.NotificationManager.class);
+                      ok = nm == null || nm.canUseFullScreenIntent();
+                  }
+                  r.put("granted", ok);
+                  r.put("supported", android.os.Build.VERSION.SDK_INT >= 34);
+                  call.resolve(r);
+              }
+
+              // Opens this app's "Full-screen notifications" settings screen (Android 14+).
+              @PluginMethod
+              public void openFullScreenIntentSettings(PluginCall call) {
+                  try {
+                      if (android.os.Build.VERSION.SDK_INT >= 34) {
+                          Intent i = new Intent(
+                              android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                              android.net.Uri.parse("package:" + getContext().getPackageName())
+                          );
+                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          getContext().startActivity(i);
+                      }
+                  } catch (Exception ignored) {}
+                  call.resolve();
+              }
+
+              // Called from driver.html right after the driver accepts / rejects a ride. If the phone is
+              // locked (the app was showing over the lock screen), this brings up the normal PIN / pattern /
+              // fingerprint screen; once the driver unlocks, the app is simply there, already open. Whatever
+              // happens, the app stops showing over the lock screen afterwards (so after the next lock, the
+              // phone's own lock screen protects it again). Does nothing if the phone is already unlocked.
+              @PluginMethod
+              public void requireUnlock(PluginCall call) {
+                  if (MainActivity.unlockInFlight) { call.resolve(); return; }   // PIN prompt already up (native Accept)
+                  final android.app.Activity act = getActivity();
+                  if (act == null || android.os.Build.VERSION.SDK_INT < 27) { call.resolve(); return; }
+                  act.runOnUiThread(new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              android.app.KeyguardManager km = (android.app.KeyguardManager) act.getSystemService(android.content.Context.KEYGUARD_SERVICE);
+                              if (km == null || !km.isKeyguardLocked()) {
+                                  act.setShowWhenLocked(false);
+                                  act.setTurnScreenOn(false);
+                                  return;
+                              }
+                              km.requestDismissKeyguard(act, new android.app.KeyguardManager.KeyguardDismissCallback() {
+                                  @Override
+                                  public void onDismissSucceeded() {
+                                      act.setShowWhenLocked(false);
+                                      act.setTurnScreenOn(false);
+                                  }
+                                  @Override
+                                  public void onDismissCancelled() {
+                                      act.setShowWhenLocked(false);
+                                      act.setTurnScreenOn(false);
+                                  }
+                                  @Override
+                                  public void onDismissError() {
+                                      act.setShowWhenLocked(false);
+                                      act.setTurnScreenOn(false);
+                                  }
+                              });
+                          } catch (Exception ignored) {}
+                      }
+                  });
+                  call.resolve();
+              }
+
+              // Jobs the driver skipped in the native popup while the app was closed. driver.html adds them to
+              // its own skipped lists so the same job does not pop up again inside the app. Cleared on read.
+              @PluginMethod
+              public void consumeSkippedIds(PluginCall call) {
+                  JSObject r = new JSObject();
+                  org.json.JSONArray arr = new org.json.JSONArray();
+                  try {
+                      android.content.SharedPreferences sp = getContext().getSharedPreferences(RideAlertActivity.SKIP_PREFS, 0);
+                      long now = System.currentTimeMillis();
+                      for (java.util.Map.Entry<String, ?> e : sp.getAll().entrySet()) {
+                          Object v = e.getValue();
+                          if (v instanceof Long && now - ((Long) v).longValue() < 1800000L) arr.put(e.getKey());
+                      }
+                      sp.edit().clear().apply();
+                  } catch (Exception ignored) {}
+                  r.put("ids", arr);
+                  call.resolve(r);
+              }
+
+              // Ride finished without the driver acting (timed out / cancelled / taken): stop showing over
+              // the lock screen. If the phone is still locked, the app goes behind the lock screen.
+              @PluginMethod
+              public void releaseLockScreen(PluginCall call) {
+                  if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).releaseOverLockScreenFromJs();
+                  call.resolve();
+              }
+          }
+          EOF
+
+          cat > "$PKG_PATH/ApkInstallerPlugin.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.content.Intent;
+          import android.net.Uri;
+          import androidx.core.content.FileProvider;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          // Lets the in-app "UPDATE" banner (driver.html/partner.html)
+          // install a downloaded APK with a single system confirmation
+          // tap, instead of routing the person through the browser's
+          // download flow first.
+          //
+          // downloadAndInstall() does the network download itself, in
+          // plain Java, straight to a file — the APK bytes never cross
+          // the JS-to-native bridge (which chokes on multi-megabyte
+          // payloads in some Capacitor versions if the JS side tries to
+          // fetch() + base64-encode + Filesystem.writeFile() a ~10 MB
+          // file). JS only has to pass the download URL:
+          //
+          //   window.Capacitor.Plugins.ApkInstaller.downloadAndInstall({ url: apkUrl })
+          //
+          // install() (taking a raw file path) is kept for completeness /
+          // manual use, but the update banner no longer calls it directly.
+          //
+          // Requires android.permission.REQUEST_INSTALL_PACKAGES (added to
+          // AndroidManifest.xml) and the FileProvider <provider> entry
+          // (also in AndroidManifest.xml, backed by res/xml/file_paths.xml)
+          // — a bare file:// Uri would be blocked by Android for security
+          // reasons on the versions this app targets.
+          @CapacitorPlugin(name = "ApkInstaller")
+          public class ApkInstallerPlugin extends Plugin {
+              private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+              @PluginMethod
+              public void downloadAndInstall(PluginCall call) {
+                  String url = call.getString("url");
+                  if (url == null) {
+                      call.reject("Missing 'url'");
+                      return;
+                  }
+                  executor.execute(() -> {
+                      File apkFile = new File(getContext().getCacheDir(), "update.apk");
+                      HttpURLConnection conn = null;
+                      try {
+                          conn = (HttpURLConnection) new URL(url).openConnection();
+                          conn.setInstanceFollowRedirects(true);
+                          conn.connect();
+                          if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                              call.reject("Download failed: HTTP " + conn.getResponseCode());
+                              return;
+                          }
+                          try (InputStream in = conn.getInputStream();
+                               FileOutputStream out = new FileOutputStream(apkFile)) {
+                              byte[] buffer = new byte[8192];
+                              int read;
+                              while ((read = in.read(buffer)) != -1) {
+                                  out.write(buffer, 0, read);
+                              }
+                          }
+                          installFile(apkFile, call);
+                      } catch (Exception e) {
+                          call.reject("Download failed: " + e.getMessage());
+                      } finally {
+                          if (conn != null) conn.disconnect();
+                      }
+                  });
+              }
+
+              @PluginMethod
+              public void install(PluginCall call) {
+                  String path = call.getString("path");
+                  if (path == null) {
+                      call.reject("Missing 'path'");
+                      return;
+                  }
+                  installFile(new File(path), call);
+              }
+
+              private void installFile(File apkFile, PluginCall call) {
+                  try {
+                      if (!apkFile.exists()) {
+                          call.reject("File not found: " + apkFile.getAbsolutePath());
+                          return;
+                      }
+                      Uri apkUri = FileProvider.getUriForFile(
+                          getContext(),
+                          getContext().getPackageName() + ".fileprovider",
+                          apkFile
+                      );
+                      Intent intent = new Intent(Intent.ACTION_VIEW);
+                      intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                      intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(intent);
+                      JSObject result = new JSObject();
+                      result.put("started", true);
+                      call.resolve(result);
+                  } catch (Exception e) {
+                      call.reject("Install failed: " + e.getMessage());
+                  }
+              }
+          }
+          EOF
+
+          cat > "$PKG_PATH/AlertFcmService.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.content.Intent;
+          import androidx.annotation.NonNull;
+          import androidx.core.content.ContextCompat;
+          import com.google.firebase.messaging.FirebaseMessagingService;
+          import com.google.firebase.messaging.RemoteMessage;
+          import java.util.Map;
+
+          // The app's sole FCM receiver, handling alerts for BOTH portals.
+          // "new_ride" / "new_delivery" -> driver portal, "new_order" ->
+          // partner portal. Firebase only allows one
+          // FirebaseMessagingService per app, which is why this replaces
+          // the driver app's RideAlertFcmService and the partner app's
+          // OrderAlertFcmService.
+          //
+          // Each type carries its id in a different field, matching
+          // exactly what the Cloudflare Worker sends and what each web
+          // app's JS expects back:
+          //   new_ride     -> data.rideId                         (plain)
+          //   new_delivery -> data.restId + "::" + data.orderId    (composite —
+          //                    driver.html's handlePopupDeliveryAction splits
+          //                    on "::" to get restId/orderId back out)
+          //   new_order    -> data.orderId                        (plain)
+          public class AlertFcmService extends FirebaseMessagingService {
+              @Override
+              public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
+                  // Silent OTA nudge: wake the live-update worker and stop. Never touches ring handling.
+                  try {
+                      if ("1".equals(remoteMessage.getData().get("nesh_ota"))) {
+                          ee.forgr.capacitor_updater.HeadlessUpdateWorker.enqueue(getApplicationContext());
+                          return;
+                      }
+                  } catch (Throwable ignored) { }
+                  super.onMessageReceived(remoteMessage);
+                  Map<String, String> data = remoteMessage.getData();
+                  String type = data.get("type");
+
+                  // "cancel_ring" (sent by the Cloudflare Worker's
+                  // cancel_ring handler) doesn't start a new alert — it
+                  // tells RingingService to stop the CURRENT one, but only
+                  // if it's still ringing for this exact kind+id. Without
+                  // that match check, a cancel meant for an old, already-
+                  // superseded ride could wrongly silence a brand-new one
+                  // that started ringing in between.
+                  if ("cancel_ring".equals(type)) {
+                      RingingService.cancelIfMatches(this, data.get("kind"), data.get("id"));
+                      return;
+                  }
+
+                  String kind;
+                  String id;
+                  boolean operatorSound = false; // only ever true for operator alerts the Operator Panel asked to hear
+                  boolean operatorVibrate = false; // same, for vibration
+                  if ("new_ride".equals(type)) {
+                      kind = "ride";
+                      id = data.get("rideId");
+                  } else if ("new_delivery".equals(type)) {
+                      kind = "delivery";
+                      id = data.get("restId") + "::" + data.get("orderId");
+                  } else if ("new_order".equals(type)) {
+                      kind = "order";
+                      id = data.get("orderId");
+                  } else if ("new_operator_order".equals(type)) {
+                      // Operator Panel phones: full-screen alert, but SILENT
+                      // (no ringtone, no vibration) — see RingingService.
+                      kind = "operator";
+                      id = data.get("orderId");
+                      operatorSound = "1".equals(data.get("sound"));
+                      operatorVibrate = "1".equals(data.get("vibrate"));
+                  } else {
+                      return;
+                  }
+
+                  // Previously skipped entirely while the app was in the
+                  // foreground (AppState.isForeground), relying only on the
+                  // in-app popup/vibration from the web app's own Firebase
+                  // listener. Now the native ring/notification/full-screen
+                  // alert fires every time, same as when the app is closed
+                  // — the in-app popup still shows too (via
+                  // refreshRidePopupFromCache), so while the app is open
+                  // the driver gets both together.
+
+                  Intent serviceIntent = new Intent(this, RingingService.class);
+                  serviceIntent.putExtra("kind", kind);
+                  serviceIntent.putExtra("id", id);
+                  serviceIntent.putExtra("title", data.get("title"));
+                  serviceIntent.putExtra("body", data.get("body"));
+                  // Ride/delivery details JSON from the Worker (optional) - lets the popup show real
+                  // fare/pickup/drop instantly instead of waiting for Firebase.
+                  serviceIntent.putExtra("payload", data.get("payload"));
+                  serviceIntent.putExtra("sound", operatorSound);
+                  serviceIntent.putExtra("vibrate", operatorVibrate);
+                  ContextCompat.startForegroundService(this, serviceIntent);
+              }
+          }
+          EOF
+
+          cat > "$PKG_PATH/RingingService.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.media.AudioAttributes;
+          import android.media.MediaPlayer;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.os.VibrationEffect;
+          import android.os.Vibrator;
+          import androidx.core.app.NotificationCompat;
+
+          // Foreground service that loops the alert sound + vibration for
+          // as long as a ride or order sits un-answered, even with the app
+          // fully closed. Shared by both portals; which sound/channel/label
+          // it uses is picked at runtime from the "kind" extra.
+          public class RingingService extends Service {
+              private static final int NOTIF_ID = 4321;
+              // Matches the Cloudflare Worker's NEAREST_TIMEOUT_MS exactly
+              // (25s) — past this point the ride/delivery may already have
+              // been offered to another driver, so this device's alert
+              // should stop on its own even if nobody accepts, rejects, or
+              // skips it here. Driver-side ("ride"/"delivery") only — the
+              // Worker never reassigns a restaurant's own "order" alert to
+              // another restaurant, so there's no matching window to
+              // auto-stop against for that kind; it keeps ringing until
+              // explicitly accepted/rejected in-app.
+              private static final long AUTO_STOP_MS = 25_000;
+
+              private MediaPlayer mediaPlayer;
+              private Vibrator vibrator;
+              private final Handler timeoutHandler = new Handler(Looper.getMainLooper());
+              private Runnable timeoutRunnable;
+              // Operator alerts get their own notification id per order, so each
+              // new order stays in the tray instead of replacing the last one.
+              private int currentNotifId = NOTIF_ID;
+
+              // What this service is currently ringing for, if anything —
+              // checked by cancelIfMatches() so a stray/late cancel_ring
+              // push for an OLD ride/order can never silence a NEW one
+              // that happens to already be ringing by the time it arrives.
+              private static volatile String currentKind;
+              private static volatile String currentId;
+
+              // Called from AlertFcmService when a "cancel_ring" data push
+              // arrives. Only stops the service if it's ringing for this
+              // exact kind+id right now — a no-op otherwise (e.g. already
+              // stopped, already moved on to a different alert, or this
+              // cancel arrived for something this device was never
+              // ringing for in the first place).
+              // True while this service is ringing for exactly this kind+id (RideAlertActivity uses it
+              // to close itself if the alert already ended before the popup came up).
+              public static boolean isRinging(String kind, String id) {
+                  return kind != null && id != null && kind.equals(currentKind) && id.equals(currentId);
+              }
+
+              public static void cancelIfMatches(android.content.Context ctx, String kind, String id) {
+                  if (kind == null || id == null) return;
+                  if (kind.equals(currentKind) && id.equals(currentId)) {
+                      ctx.stopService(new Intent(ctx, RingingService.class));
+                  }
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  String kind = intent.getStringExtra("kind");
+                  String id = intent.getStringExtra("id");
+                  String title = intent.getStringExtra("title");
+                  String body = intent.getStringExtra("body");
+                  String payload = intent.getStringExtra("payload");
+                  currentKind = kind;
+                  currentId = id;
+
+                  // If a second ride/order/delivery arrives while the first
+                  // one is still ringing (unanswered), this service gets
+                  // started again — without stopping the previous sound
+                  // first, the old and new MediaPlayer would both loop at
+                  // once. Always clear out any currently-playing sound and
+                  // vibration before starting the new one, so only the
+                  // latest alert is ever audible.
+                  stopRingLoop();
+                  if (timeoutRunnable != null) timeoutHandler.removeCallbacks(timeoutRunnable);
+
+                  currentNotifId = "operator".equals(kind) ? (5000 + Math.abs((id == null ? "" : id).hashCode() % 90000)) : NOTIF_ID;
+                  startForeground(currentNotifId, buildNotification(kind, id, title, body, payload));
+                  // Operator alerts are full-screen but SILENT: no sound, no vibration.
+                  // Operator alerts are silent unless this phone's Operator Panel has the
+                  // "alert sound" switch on (sound only - no vibration).
+                  if (!"operator".equals(kind) || intent.getBooleanExtra("sound", false)) startRingLoop(kind);
+                  // Operator vibration: off unless this phone's Operator Panel switched it on.
+                  // One short double-buzz (not a loop).
+                  if ("operator".equals(kind) && intent.getBooleanExtra("vibrate", false)) vibrateOnce();
+
+                  // Operator alert while the phone is UNLOCKED: Android only shows a
+                  // full-screen notification when the phone is locked/idle (otherwise
+                  // just a small pop-up). With "Display over other apps" allowed, the
+                  // app may open its alert screen itself, so it covers the screen
+                  // every time, locked or not.
+                  if ("operator".equals(kind) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                          && android.provider.Settings.canDrawOverlays(this)) {
+                      try {
+                          Intent showAlert = new Intent(this, RingingActivity.class);
+                          showAlert.putExtra("kind", kind);
+                          showAlert.putExtra("id", id);
+                          showAlert.putExtra("title", title);
+                          showAlert.putExtra("body", body);
+                          showAlert.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                          startActivity(showAlert);
+                      } catch (Exception ignored) {}
+                  }
+
+                  // Ride/delivery alert while the phone is UNLOCKED (or app swiped away): open the
+                  // driver app itself straight onto the ride popup. Needs "Display over other apps".
+                  if (("ride".equals(kind) || "delivery".equals(kind)) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                          && android.provider.Settings.canDrawOverlays(this)) {
+                      try {
+                          // App not on screen -> instant native popup (no WebView wait).
+                          // App already open -> old path: the in-app popup, screen not reloaded.
+                          Intent openApp = new Intent(this, AppState.isForeground ? MainActivity.class : RideAlertActivity.class);
+                          openApp.putExtra("kind", kind);
+                          openApp.putExtra("action", "open");
+                          openApp.putExtra("id", id);
+                          openApp.putExtra("title", title);
+                          openApp.putExtra("body", body);
+                          openApp.putExtra("lockscreen", true);
+                          if (payload != null) openApp.putExtra("payload", payload);
+                          openApp.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                          startActivity(openApp);
+                      } catch (Exception ignored) {}
+                  }
+
+                  boolean isDriverSide = "ride".equals(kind) || "delivery".equals(kind) || "operator".equals(kind);
+                  if (isDriverSide) {
+                      if ("operator".equals(kind)) {
+                          // After the full-screen alert times out, keep the order
+                          // notification in the tray (detach it) until the operator
+                          // taps or swipes it away.
+                          timeoutRunnable = () -> {
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                  stopForeground(Service.STOP_FOREGROUND_DETACH);
+                              }
+                              stopSelf();
+                          };
+                      } else {
+                          timeoutRunnable = this::stopSelf;
+                      }
+                      timeoutHandler.postDelayed(timeoutRunnable, AUTO_STOP_MS);
+                  } else {
+                      timeoutRunnable = null;
+                  }
+                  return START_NOT_STICKY;
+              }
+
+              private Notification buildNotification(String kind, String id, String title, String body, String payload) {
+                  String channelId;
+                  String channelName;
+                  String defaultTitle;
+                  if ("ride".equals(kind)) {
+                      channelId = "ride_alerts"; channelName = "Ride Alerts"; defaultTitle = "New Ride Request";
+                  } else if ("delivery".equals(kind)) {
+                      channelId = "delivery_alerts"; channelName = "Delivery Alerts"; defaultTitle = "New Delivery";
+                  } else if ("operator".equals(kind)) {
+                      channelId = "operator_silent_alerts"; channelName = "Operator Order Alerts"; defaultTitle = "New order";
+                  } else {
+                      channelId = "order_ring_alerts"; channelName = "Order Ring Alerts"; defaultTitle = "New Order";
+                  }
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationManager manager = getSystemService(NotificationManager.class);
+                      if (manager.getNotificationChannel(channelId) == null) {
+                          NotificationChannel channel = new NotificationChannel(
+                              channelId, channelName, NotificationManager.IMPORTANCE_HIGH
+                          );
+                          channel.setSound(null, null);
+                          channel.enableVibration(false);
+                          manager.createNotificationChannel(channel);
+                      }
+                  }
+
+                  boolean driverJob = "ride".equals(kind) || "delivery".equals(kind);
+                  // Ride/delivery: lock-screen full-screen intent opens the driver app directly
+                  // (MainActivity shows over the lock screen) instead of the "OPEN APP" screen.
+                  Intent fullScreenIntent = new Intent(this, driverJob ? MainActivity.class : RingingActivity.class);
+                  if (driverJob) { fullScreenIntent.putExtra("action", "open"); fullScreenIntent.putExtra("lockscreen", true); }
+                  fullScreenIntent.putExtra("kind", kind);
+                  fullScreenIntent.putExtra("id", id);
+                  fullScreenIntent.putExtra("title", title);
+                  fullScreenIntent.putExtra("body", body);
+                  if (driverJob && payload != null) fullScreenIntent.putExtra("payload", payload);
+                  fullScreenIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  PendingIntent fullScreenPendingIntent = PendingIntent.getActivity(
+                      this, 0, fullScreenIntent,
+                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+
+                  // Lock-screen / full-screen path for ride + delivery: the native popup. Tapping the
+                  // notification itself still opens the driver app (fallback if a phone blocks the popup).
+                  PendingIntent popupPendingIntent = fullScreenPendingIntent;
+                  if (driverJob) {
+                      Intent popup = new Intent(this, RideAlertActivity.class);
+                      popup.putExtra("kind", kind);
+                      popup.putExtra("id", id);
+                      popup.putExtra("title", title);
+                      popup.putExtra("body", body);
+                      if (payload != null) popup.putExtra("payload", payload);
+                      popup.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                      popupPendingIntent = PendingIntent.getActivity(
+                          this, 2, popup,
+                          PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                      );
+                  }
+
+                  boolean isOperatorAlert = "operator".equals(kind);
+                  PendingIntent contentPi = fullScreenPendingIntent;
+                  if (isOperatorAlert) {
+                      // Tapping the (persistent) operator notification just opens the app.
+                      Intent openApp = new Intent(this, MainActivity.class);
+                      openApp.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                      contentPi = PendingIntent.getActivity(
+                          this, 1, openApp,
+                          PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                      );
+                  }
+
+                  NotificationCompat.Builder nb = new NotificationCompat.Builder(this, channelId)
+                      .setSmallIcon(android.R.drawable.ic_menu_call)
+                      .setContentTitle(title != null ? title : defaultTitle)
+                      .setContentText(body != null ? body : "Tap to view")
+                      .setPriority(NotificationCompat.PRIORITY_MAX)
+                      .setCategory(NotificationCompat.CATEGORY_CALL)
+                      .setFullScreenIntent(popupPendingIntent, true)
+                      .setContentIntent(contentPi)
+                      .setOngoing(!isOperatorAlert)
+                      .setAutoCancel(isOperatorAlert);
+                  // Operator: bold text, the Malayalam "new order" heading in green, and when
+                  // expanded each detail (order #, items, customer) on its own line.
+                  if (isOperatorAlert) {
+                      final int spanFlag = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+                      String t = title != null ? title : "\u0d2a\u0d41\u0d24\u0d3f\u0d2f \u0d13\u0d7c\u0d21\u0d7c";
+                      android.text.SpannableString st = new android.text.SpannableString(t);
+                      st.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, t.length(), spanFlag);
+                      int sepN = t.indexOf(" \u2014 ");
+                      st.setSpan(new android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor("#16a34a")), 0, sepN > 0 ? sepN : t.length(), spanFlag);
+                      nb.setContentTitle(st);
+                      nb.setColor(android.graphics.Color.parseColor("#16a34a"));
+                      if (body != null) {
+                          android.text.SpannableString sc = new android.text.SpannableString(body);
+                          sc.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, body.length(), spanFlag);
+                          nb.setContentText(sc);
+                          String big = body.replace(" \u00b7 ", "\n");
+                          android.text.SpannableString sbig = new android.text.SpannableString(big);
+                          sbig.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, big.length(), spanFlag);
+                          nb.setStyle(new NotificationCompat.BigTextStyle().bigText(sbig));
+                      }
+                  }
+                  return nb.build();
+              }
+
+              private void vibrateOnce() {
+                  try {
+                      Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+                      if (v == null) return;
+                      long[] p = {0, 300, 150, 300};
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          v.vibrate(VibrationEffect.createWaveform(p, -1));
+                      } else {
+                          v.vibrate(p, -1);
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void startRingLoop(String kind) {
+                  try {
+                      // Delivery reuses the order_alert sound file (same
+                      // asset the old system used for delivery jobs) —
+                      // ride gets its own ride_alert sound, and so does a
+                      // restaurant order.
+                      String soundName = "ride".equals(kind) ? "ride_alert" : "order_alert";
+                      Uri soundUri = Uri.parse(android.content.ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/raw/" + soundName);
+                      mediaPlayer = new MediaPlayer();
+                      mediaPlayer.setDataSource(this, soundUri);
+                      mediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_ALARM)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                          .build());
+                      mediaPlayer.setLooping(true);
+                      mediaPlayer.prepare();
+                      mediaPlayer.start();
+                  } catch (Exception ignored) {
+                      // If the sound fails to load for any reason, vibration
+                      // below still runs — the user still gets alerted.
+                  }
+
+                  if ("operator".equals(kind)) return; // operator alert: sound only, never vibrates
+                  vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+                  if (vibrator != null) {
+                      long[] pattern = {0, 800, 300, 800, 300, 800, 300, 800};
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));
+                      } else {
+                          vibrator.vibrate(pattern, 0);
+                      }
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  super.onDestroy();
+                  stopRingLoop();
+                  if (timeoutRunnable != null) {
+                      timeoutHandler.removeCallbacks(timeoutRunnable);
+                      timeoutRunnable = null;
+                  }
+                  // Tell RideAlertActivity (if it is showing) that this alert is over: 25 s timeout,
+                  // cancel_ring, accept or skip all end up here.
+                  try {
+                      Intent stopped = new Intent("com.yourcompany.neshapp.RING_STOPPED");
+                      stopped.setPackage(getPackageName());
+                      stopped.putExtra("kind", currentKind);
+                      stopped.putExtra("id", currentId);
+                      sendBroadcast(stopped);
+                  } catch (Exception ignored) {}
+                  currentKind = null;
+                  currentId = null;
+              }
+
+              private void stopRingLoop() {
+                  if (mediaPlayer != null) {
+                      try { mediaPlayer.stop(); mediaPlayer.release(); } catch (Exception ignored) {}
+                      mediaPlayer = null;
+                  }
+                  if (vibrator != null) {
+                      vibrator.cancel();
+                      vibrator = null;
+                  }
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) { return null; }
+          }
+          EOF
+
+          cat > "$PKG_PATH/RideAlertActivity.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.app.Activity;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          // Native ride / delivery request popup. Opens straight from the push (no WebView, no Firebase wait),
+          // over the lock screen, showing the job details that the Worker put in the FCM "payload" field.
+          //   Accept -> stops the ring, opens the driver app with action=accept; driver.html does the real
+          //             (atomic) accept as soon as Firebase is ready, and the phone's PIN screen is requested
+          //             at once if the phone is locked.
+          //   Skip   -> stops the ring, releases a job that was routed specifically to this driver (Firebase
+          //             REST, same fields driver.html clears), remembers the skip for the app.
+          // The popup closes by itself when the ring stops (25 s timeout, cancel_ring, taken, accept, skip).
+          public class RideAlertActivity extends Activity {
+              static final String ACTION_RING_STOPPED = "com.yourcompany.neshapp.RING_STOPPED";
+              static final String SKIP_PREFS = "nesh_native_skips";
+              private static final String DB_URL = "https://texi-and-food-default-rtdb.firebaseio.com";
+              private static final long OFFER_MS = 25000L;
+
+              private String kind;
+              private String alertId;
+              private String payloadStr;
+              private String fallbackTitle;
+              private String fallbackBody;
+              private boolean decided = false;
+              private boolean closing = false;
+              private long shownAt = 0L;
+              private TextView countdownView;
+              private Button acceptBtn;
+              private Button skipBtn;
+              private BroadcastReceiver stopReceiver;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final Runnable tick = new Runnable() {
+                  @Override public void run() {
+                      if (decided) return;
+                      long left = OFFER_MS - (System.currentTimeMillis() - shownAt);
+                      if (left <= 0) { closeQuietly(); return; }
+                      if (countdownView != null) countdownView.setText("Offer ends in " + ((left + 999) / 1000) + " s");
+                      handler.postDelayed(this, 500L);
+                  }
+              };
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  setOverLockScreen();
+                  readIntent(getIntent());
+                  if (!RingingService.isRinging(kind, alertId)) { closeQuietly(); return; }
+                  buildUi();
+                  registerStopReceiver();
+                  handler.post(tick);
+                  verifyStillOpen();
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  String oldId = alertId;
+                  readIntent(intent);
+                  if (!RingingService.isRinging(kind, alertId)) { closeQuietly(); return; }
+                  if (oldId == null || !oldId.equals(alertId)) { decided = false; }
+                  buildUi();
+                  handler.removeCallbacks(tick);
+                  handler.post(tick);
+                  verifyStillOpen();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  handler.removeCallbacks(tick);
+                  if (stopReceiver != null) {
+                      try { unregisterReceiver(stopReceiver); } catch (Exception ignored) {}
+                      stopReceiver = null;
+                  }
+                  super.onDestroy();
+              }
+
+              // Back button does nothing: Accept / Skip are explicit choices.
+              @Override
+              public void onBackPressed() { }
+
+              private void setOverLockScreen() {
+                  if (Build.VERSION.SDK_INT >= 27) {
+                      setShowWhenLocked(true);
+                      setTurnScreenOn(true);
+                  } else {
+                      getWindow().addFlags(
+                          WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                              | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+                  }
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              }
+
+              private void readIntent(Intent i) {
+                  kind = i.getStringExtra("kind");
+                  String newId = i.getStringExtra("id");
+                  if (alertId == null || !alertId.equals(newId)) shownAt = System.currentTimeMillis();
+                  alertId = newId;
+                  payloadStr = i.getStringExtra("payload");
+                  fallbackTitle = i.getStringExtra("title");
+                  fallbackBody = i.getStringExtra("body");
+              }
+
+              private void registerStopReceiver() {
+                  stopReceiver = new BroadcastReceiver() {
+                      @Override public void onReceive(Context c, Intent in) {
+                          String id = in.getStringExtra("id");
+                          if (decided) return;
+                          if (id == null || alertId == null || id.equals(alertId)) closeQuietly();
+                      }
+                  };
+                  IntentFilter f = new IntentFilter(ACTION_RING_STOPPED);
+                  if (Build.VERSION.SDK_INT >= 33) registerReceiver(stopReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+                  else registerReceiver(stopReceiver, f);
+              }
+
+              private void closeQuietly() {
+                  if (closing) return;
+                  closing = true;
+                  try { finishAndRemoveTask(); } catch (Exception e) { finish(); }
+              }
+
+              // ---------------------------------------------------------------- UI
+
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+
+              private JSONObject payload() {
+                  try {
+                      if (payloadStr != null && !payloadStr.isEmpty()) return new JSONObject(payloadStr);
+                  } catch (Exception ignored) {}
+                  return new JSONObject();
+              }
+
+              private static String money(double v) {
+                  if (v == Math.rint(v)) return "\u20b9" + (long) v;
+                  return "\u20b9" + String.format(java.util.Locale.US, "%.2f", v);
+              }
+
+              private TextView text(String s, int sp, int color, boolean bold) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setTextColor(color);
+                  if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+                  return t;
+              }
+
+              private void addRow(LinearLayout col, String label, String value) {
+                  if (value == null || value.trim().isEmpty()) return;
+                  TextView l = text(label, 12, Color.parseColor("#94a3b8"), true);
+                  l.setPadding(0, dp(14), 0, dp(2));
+                  col.addView(l);
+                  col.addView(text(value, 18, Color.WHITE, false));
+              }
+
+              private static String locText(JSONObject p, String key) {
+                  JSONObject o = p.optJSONObject(key);
+                  return o == null ? "" : o.optString("text", "");
+              }
+
+              private Button bigButton(String label, String bg) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextSize(20);
+                  b.setTextColor(Color.WHITE);
+                  b.setTypeface(Typeface.DEFAULT_BOLD);
+                  GradientDrawable d = new GradientDrawable();
+                  d.setColor(Color.parseColor(bg));
+                  d.setCornerRadius(dp(14));
+                  b.setBackground(d);
+                  return b;
+              }
+
+              private void buildUi() {
+                  JSONObject p = payload();
+                  boolean delivery = "delivery".equals(kind);
+
+                  ScrollView sv = new ScrollView(this);
+                  sv.setFillViewport(true);
+                  sv.setBackgroundColor(Color.parseColor("#0f172a"));
+
+                  LinearLayout col = new LinearLayout(this);
+                  col.setOrientation(LinearLayout.VERTICAL);
+                  col.setPadding(dp(24), dp(40), dp(24), dp(24));
+                  sv.addView(col, new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                  col.addView(text(delivery ? "NEW DELIVERY" : "NEW RIDE REQUEST", 14, Color.parseColor("#4ade80"), true));
+
+                  boolean haveDetails = p.length() > 0;
+                  if (!haveDetails) {
+                      // No details in the push (too big / older Worker): show the push text instead.
+                      TextView t = text(fallbackTitle != null ? fallbackTitle : (delivery ? "New Delivery" : "New Ride Request"), 26, Color.WHITE, true);
+                      t.setPadding(0, dp(12), 0, dp(8));
+                      col.addView(t);
+                      if (fallbackBody != null) col.addView(text(fallbackBody.replace(" \u00b7 ", "\n"), 18, Color.WHITE, false));
+                  } else if (!delivery) {
+                      double fare = p.optDouble("fare", Double.NaN);
+                      if (!Double.isNaN(fare)) {
+                          TextView f = text(money(fare), 52, Color.WHITE, true);
+                          f.setPadding(0, dp(8), 0, 0);
+                          col.addView(f);
+                      }
+                      String vt = p.optString("vehicleType", "");
+                      if (!vt.isEmpty()) vt = vt.substring(0, 1).toUpperCase() + vt.substring(1);
+                      double dist = p.optDouble("distanceKm", Double.NaN);
+                      String sub = vt;
+                      if (!Double.isNaN(dist)) sub = (sub.isEmpty() ? "" : sub + " \u00b7 ") + String.format(java.util.Locale.US, "%.1f km", dist);
+                      if (!sub.isEmpty()) col.addView(text(sub, 18, Color.parseColor("#cbd5e1"), false));
+                      addRow(col, "PICKUP", locText(p, "pickup"));
+                      addRow(col, "DROP", locText(p, "drop"));
+                      addRow(col, "CUSTOMER", p.optString("customerName", ""));
+                  } else {
+                      double fee = p.optDouble("deliveryFee", 0);
+                      double real = fee > 0 ? fee : p.optDouble("deliveryFeeWaived", 0);
+                      double payout = real + p.optDouble("rainSurgeDriver", 0) + p.optDouble("tip", 0);
+                      TextView f = text(money(payout), 52, Color.WHITE, true);
+                      f.setPadding(0, dp(8), 0, 0);
+                      col.addView(f);
+                      String on = p.optString("orderNumber", "");
+                      if (!on.isEmpty()) col.addView(text("Order #" + on, 18, Color.parseColor("#cbd5e1"), false));
+                      String shop = p.optString("_restName", "");
+                      String shopAddr = p.optString("_restAddress", "");
+                      addRow(col, "PICKUP", shop.isEmpty() ? shopAddr : (shopAddr.isEmpty() ? shop : shop + "\n" + shopAddr));
+                      String drop = p.optString("customerPlace", "");
+                      if (drop.isEmpty()) drop = p.optString("customerAddress", "");
+                      if (drop.isEmpty()) drop = p.optString("customerLocation", "");
+                      String lm = p.optString("customerLandmark", "");
+                      addRow(col, "DROP", lm.isEmpty() ? drop : (drop.isEmpty() ? "Landmark: " + lm : drop + "\nLandmark: " + lm));
+                      addRow(col, "CUSTOMER", p.optString("customerName", ""));
+                      JSONArray items = p.optJSONArray("items");
+                      if (items != null && items.length() > 0) {
+                          StringBuilder sb = new StringBuilder();
+                          for (int i = 0; i < items.length(); i++) {
+                              JSONObject it = items.optJSONObject(i);
+                              if (it == null) continue;
+                              if (sb.length() > 0) sb.append("\n");
+                              sb.append(it.optInt("qty", 1)).append(" \u00d7 ").append(it.optString("name", ""));
+                          }
+                          addRow(col, "ITEMS", sb.toString());
+                      }
+                  }
+
+                  View spacer = new View(this);
+                  col.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
+
+                  countdownView = text("", 14, Color.parseColor("#94a3b8"), false);
+                  countdownView.setGravity(Gravity.CENTER);
+                  countdownView.setPadding(0, dp(20), 0, dp(10));
+                  col.addView(countdownView, new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  skipBtn = bigButton("Skip", "#334155");
+                  acceptBtn = bigButton("Accept", "#16a34a");
+                  LinearLayout.LayoutParams lpSkip = new LinearLayout.LayoutParams(0, dp(68), 1f);
+                  lpSkip.rightMargin = dp(8);
+                  LinearLayout.LayoutParams lpAccept = new LinearLayout.LayoutParams(0, dp(68), 1.4f);
+                  lpAccept.leftMargin = dp(8);
+                  row.addView(skipBtn, lpSkip);
+                  row.addView(acceptBtn, lpAccept);
+                  col.addView(row, new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                  skipBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { onSkip(); }
+                  });
+                  acceptBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { onAccept(); }
+                  });
+                  setContentView(sv);
+              }
+
+              // ------------------------------------------------------------ actions
+
+              private void stopRing() {
+                  try { stopService(new Intent(this, RingingService.class)); } catch (Exception ignored) {}
+              }
+
+              // A push can arrive late (FCM delay, or the Worker's escalation racing with another driver's accept) for a
+              // job that is already taken / cancelled. One tiny check when the popup opens: if the job is gone, stop the
+              // ring and close the popup, so the driver never sees a dead request. If the check itself fails (no network)
+              // the popup simply stays - Accept still re-checks atomically.
+              private void verifyStillOpen() {
+                  final Context app = getApplicationContext();
+                  final String k = kind;
+                  final String id = alertId;
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          if (!isJobGone(app, k, id)) return;
+                          handler.post(new Runnable() {
+                              @Override public void run() {
+                                  if (decided || id == null || !id.equals(alertId)) return;
+                                  stopRing();
+                                  closeQuietly();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private static boolean isJobGone(Context ctx, String kind, String id) {
+                  try {
+                      if (id == null || id.isEmpty()) return false;
+                      if ("delivery".equals(kind)) {
+                          String[] parts = id.split("::", 2);
+                          if (parts.length < 2) return false;
+                          String base = DB_URL + "/restaurants/" + enc(parts[0]) + "/orders/" + enc(parts[1]);
+                          String st = httpGet(base + "/status.json");
+                          String dd = httpGet(base + "/deliveryDriverId.json");
+                          if (st == null || dd == null) return false;   // no answer -> keep the popup
+                          String s = unquote(st);
+                          if (!(s.equals("preparing") || s.equals("ready"))) return true;
+                          String d = unquote(dd);
+                          return !(d.isEmpty() || d.equals("null"));
+                      }
+                      String st = httpGet(DB_URL + "/rides/" + enc(id) + "/status.json");
+                      if (st == null) return false;
+                      return !"searching".equals(unquote(st));
+                  } catch (Exception e) {
+                      return false;
+                  }
+              }
+
+
+              private static final int ACCEPT_OK = 0;
+              private static final int ACCEPT_TAKEN = 1;
+              private static final int ACCEPT_FALLBACK = 2;
+              private static final String WORKER_URL = "https://broad-paper-6445.raise3715.workers.dev";
+
+              // Accept done natively (Firebase REST) - the WebView is NOT needed. Same atomic claim as driver.html's
+              // handlePopupRideAction / handlePopupDeliveryAction. Anything unexpected (no saved profile, offline,
+              // permission denied) falls back to the old path: open the app and let driver.html accept.
+              private void onAccept() {
+                  if (decided) return;
+                  decided = true;
+                  acceptBtn.setEnabled(false);
+                  skipBtn.setEnabled(false);
+                  acceptBtn.setText("Accepting...");
+                  stopRing();
+                  final Context app = getApplicationContext();
+                  final String k = kind;
+                  final String id = alertId;
+                  final String pl = payloadStr;
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          final JSONObject[] won = new JSONObject[1];
+                          final int result = nativeAccept(app, k, id, won);
+                          handler.post(new Runnable() {
+                              @Override public void run() { onAcceptResult(app, result, k, id, pl); }
+                          });
+                          if (result == ACCEPT_OK && won[0] != null) afterAccept(app, k, id, won[0]);
+                      }
+                  }).start();
+              }
+
+              private void onAcceptResult(Context app, int result, String k, String id, String pl) {
+                  if (result == ACCEPT_OK) {
+                      launchApp(app, k, id, pl, "accepted");
+                      closeQuietly();
+                  } else if (result == ACCEPT_TAKEN) {
+                      if (acceptBtn != null) acceptBtn.setText("No longer available");
+                      handler.postDelayed(new Runnable() {
+                          @Override public void run() { closeQuietly(); }
+                      }, 1800L);
+                  } else {
+                      launchApp(app, k, id, pl, "accept");
+                      closeQuietly();
+                  }
+              }
+
+              private static void launchApp(Context ctx, String kind, String id, String payload, String action) {
+                  try {
+                      Intent i = new Intent(ctx, MainActivity.class);
+                      i.putExtra("kind", kind);
+                      i.putExtra("action", action);
+                      i.putExtra("id", id);
+                      i.putExtra("lockscreen", true);
+                      if (payload != null) i.putExtra("payload", payload);
+                      i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                      ctx.startActivity(i);
+                  } catch (Exception ignored) {}
+              }
+
+              private void onSkip() {
+                  if (decided) return;
+                  decided = true;
+                  final Context app = getApplicationContext();
+                  final String k = kind;
+                  final String id = alertId;
+                  try {
+                      app.getSharedPreferences(SKIP_PREFS, 0).edit().putLong(id, System.currentTimeMillis()).apply();
+                  } catch (Exception ignored) {}
+                  new Thread(new Runnable() {
+                      @Override public void run() { releaseRouting(app, k, id); }
+                  }).start();
+                  stopRing();
+                  closeQuietly();
+              }
+
+              // Same Firebase fields driver.html clears when the driver skips a job that was routed to them.
+              // A plain broadcast job needs no write. Failures are silent: the Worker's own timers still
+              // move the job on, exactly as when a driver simply ignores it.
+              private static void releaseRouting(Context ctx, String kind, String id) {
+                  try {
+                      SharedPreferences tp = ctx.getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0);
+                      String me = tp.getString(DriverTrackingPlugin.KEY_USERNAME, "");
+                      if (me == null || me.isEmpty() || id == null || id.isEmpty()) return;
+                      if ("delivery".equals(kind)) {
+                          String[] parts = id.split("::", 2);
+                          if (parts.length < 2) return;
+                          String base = DB_URL + "/restaurants/" + enc(parts[0]) + "/orders/" + enc(parts[1]);
+                          String cur = unquote(httpGet(base + "/assignedDriverId.json"));
+                          if (me.equals(cur)) httpPut(base + "/assignedDriverId.json", "null");
+                          return;
+                      }
+                      String base = DB_URL + "/rides/" + enc(id);
+                      String json = httpGet(base + ".json");
+                      if (json == null || json.trim().equals("null")) return;
+                      JSONObject r = new JSONObject(json);
+                      if (me.equals(r.optString("assignedDriverId", ""))) {
+                          httpPut(base + "/assignedDriverId.json", "null");
+                          httpPut(base + "/declinedDriverIds/" + enc(me) + ".json", "true");
+                      }
+                      if (me.equals(r.optString("candidateDriverId", ""))) {
+                          httpPut(base + "/candidateDriverId.json", "null");
+                          httpPut(base + "/declinedDriverIds/" + enc(me) + ".json", "true");
+                      }
+                      if (me.equals(r.optString("chosenDriverId", ""))) {
+                          httpPut(base + "/chosenDriverId.json", "null");
+                          httpPut(base + "/chosenDriverStatus.json", "\"declined\"");
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private static String unquote(String s) {
+                  if (s == null) return "";
+                  String v = s.trim();
+                  if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) v = v.substring(1, v.length() - 1);
+                  return v;
+              }
+
+              private static String enc(String s) {
+                  try { return URLEncoder.encode(s, "UTF-8").replace("+", "%20"); } catch (Exception e) { return s; }
+              }
+
+              private static String httpGet(String url) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = (HttpURLConnection) new URL(url).openConnection();
+                      c.setRequestMethod("GET");
+                      c.setConnectTimeout(8000);
+                      c.setReadTimeout(8000);
+                      if (c.getResponseCode() != 200) return null;
+                      InputStream in = c.getInputStream();
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[1024];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      in.close();
+                      return out.toString("UTF-8");
+                  } catch (Exception e) {
+                      return null;
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+
+              private static String dayKey(long t) {
+                  java.util.Calendar c = java.util.Calendar.getInstance();
+                  c.setTimeInMillis(t);
+                  return String.format(java.util.Locale.US, "%04d-%02d-%02d",
+                      c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH));
+              }
+
+              private static String firstNonEmpty(String a, String b, String c) {
+                  if (a != null && !a.isEmpty()) return a;
+                  if (b != null && !b.isEmpty()) return b;
+                  return c == null ? "" : c;
+              }
+
+              // Atomic claim: GET with ETag, check the same conditions as driver.html, PUT with if-match.
+              // HTTP 412 = another driver (or the shop/customer app) changed the node first -> re-read and re-check,
+              // exactly like a Firebase transaction retry. Whoever's PUT lands first wins; everyone else sees the new
+              // status and gets TAKEN.
+              private static int nativeAccept(Context ctx, String kind, String id, JSONObject[] wonOut) {
+                  try {
+                      SharedPreferences tp = ctx.getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0);
+                      String me = tp.getString(DriverTrackingPlugin.KEY_USERNAME, "");
+                      String name = tp.getString(DriverTrackingPlugin.KEY_DRIVER_NAME, "");
+                      String phone = tp.getString(DriverTrackingPlugin.KEY_DRIVER_PHONE, "");
+                      String vehicle = tp.getString(DriverTrackingPlugin.KEY_DRIVER_VEHICLE, "");
+                      if (!tp.getBoolean(DriverTrackingPlugin.KEY_ONLINE, false)) return ACCEPT_FALLBACK;
+                      if (me == null || me.isEmpty() || name == null || name.isEmpty() || id == null || id.isEmpty()) return ACCEPT_FALLBACK;
+                      boolean delivery = "delivery".equals(kind);
+                      String nodeUrl;
+                      if (delivery) {
+                          String[] parts = id.split("::", 2);
+                          if (parts.length < 2) return ACCEPT_FALLBACK;
+                          nodeUrl = DB_URL + "/restaurants/" + enc(parts[0]) + "/orders/" + enc(parts[1]) + ".json";
+                      } else {
+                          nodeUrl = DB_URL + "/rides/" + enc(id) + ".json";
+                      }
+                      final long t0 = System.currentTimeMillis();
+                      for (int attempt = 0; attempt < 5; attempt++) {
+                          if (System.currentTimeMillis() - t0 > 12000L) return ACCEPT_FALLBACK;
+                          String[] got = httpGetEtag(nodeUrl);
+                          if (got == null) return ACCEPT_FALLBACK;
+                          String body = got[1] == null ? "" : got[1].trim();
+                          if (body.equals("null")) return ACCEPT_TAKEN;
+                          JSONObject cur = new JSONObject(body);
+                          if (delivery) {
+                              String st = cur.optString("status", "");
+                              if (!(st.equals("preparing") || st.equals("ready"))) return ACCEPT_TAKEN;
+                              if (cur.optString("deliveryDriverId", "").length() > 0) return ACCEPT_TAKEN;
+                              String forced = cur.optString("assignedDriverId", "");
+                              if (forced.length() > 0 && !forced.equals(me)) return ACCEPT_TAKEN;
+                              cur.put("deliveryDriverId", me);
+                              cur.put("deliveryDriverName", name);
+                              cur.put("deliveryDriverPhone", phone);
+                          } else {
+                              if (!"searching".equals(cur.optString("status", ""))) return ACCEPT_TAKEN;
+                              String forced = firstNonEmpty(cur.optString("assignedDriverId", ""),
+                                  cur.optString("candidateDriverId", ""), cur.optString("chosenDriverId", ""));
+                              if (forced.length() > 0 && !forced.equals(me)) return ACCEPT_TAKEN;
+                              cur.put("status", "accepted");
+                              cur.put("driverId", me);
+                              cur.put("driverName", name);
+                              cur.put("driverPhone", phone);
+                              cur.put("driverVehicleNumber", vehicle);
+                          }
+                          int code = httpPutCond(nodeUrl, cur.toString(), got[0]);
+                          if (code == 200) { wonOut[0] = cur; return ACCEPT_OK; }
+                          if (code == -1) {
+                              // Unknown outcome (timeout / dropped connection): check whether our write actually landed.
+                              String chk = httpGet(nodeUrl);
+                              if (chk != null && !chk.trim().equals("null")) {
+                                  JSONObject now = new JSONObject(chk.trim());
+                                  boolean mine = delivery ? me.equals(now.optString("deliveryDriverId", ""))
+                                      : ("accepted".equals(now.optString("status", "")) && me.equals(now.optString("driverId", "")));
+                                  if (mine) { wonOut[0] = now; return ACCEPT_OK; }
+                              }
+                              return ACCEPT_FALLBACK;
+                          }
+                          if (code != 412) return ACCEPT_FALLBACK;   // 401/403 (rules) etc.
+                      }
+                      return ACCEPT_FALLBACK;
+                  } catch (Exception e) {
+                      return ACCEPT_FALLBACK;
+                  }
+              }
+
+              // Side effects of a won accept - same as driver.html (all best-effort, the accept itself is already done).
+              private static void afterAccept(Context ctx, String kind, String id, JSONObject node) {
+                  try {
+                      SharedPreferences tp = ctx.getSharedPreferences(DriverTrackingPlugin.PREFS_NAME, 0);
+                      String me = tp.getString(DriverTrackingPlugin.KEY_USERNAME, "");
+                      String name = tp.getString(DriverTrackingPlugin.KEY_DRIVER_NAME, "");
+                      boolean delivery = "delivery".equals(kind);
+                      long created = node.optLong("createdAt", 0L);
+                      if (created <= 0) created = System.currentTimeMillis();
+                      String day = dayKey(created);
+                      String base;
+                      String daysUrl;
+                      if (delivery) {
+                          String[] parts = id.split("::", 2);
+                          base = DB_URL + "/restaurants/" + enc(parts[0]) + "/orders/" + enc(parts[1]);
+                          daysUrl = DB_URL + "/driver_delivery_days/" + enc(me) + "/" + day + "/" + enc(id) + ".json";
+                      } else {
+                          base = DB_URL + "/rides/" + enc(id);
+                          daysUrl = DB_URL + "/driver_days/" + enc(me) + "/" + day + "/" + enc(id) + ".json";
+                      }
+                      // Job is taken: stop the ring + close the popup on every OTHER driver's phone that was notified
+                      // (the Worker looks them up). Best-effort; the winner's own ring is already stopped.
+                      try {
+                          JSONObject cr = new JSONObject();
+                          cr.put("type", "cancel_ring");
+                          cr.put("kind", kind);
+                          if (delivery) {
+                              String[] cp = id.split("::", 2);
+                              cr.put("restId", cp[0]);
+                              cr.put("orderId", cp[1]);
+                          } else {
+                              cr.put("rideId", id);
+                          }
+                          httpPostJson(WORKER_URL, cr.toString());
+                      } catch (Exception ignored) {}
+
+                      httpPut(daysUrl, "true");   // per-day index the app uses for Earnings / own deliveries
+            httpPut(DB_URL + "/taxi_drivers/" + enc(me) + "/isBusy.json", "true");   // same flag driver.html syncs while on a job
+
+                      // Tell the customer who is coming (same Worker call as driver.html).
+                      JSONObject push = new JSONObject();
+                      push.put("type", "customer");
+                      push.put("title", "Driver assigned!");
+                      String to;
+                      if (delivery) {
+                          to = node.optString("customerAccount", "");
+                          if (to.isEmpty()) to = node.optString("customerPhone", "");
+                          push.put("body", name + " is picking up your order.");
+                          String[] parts = id.split("::", 2);
+                          push.put("orderId", parts[1]);
+                          push.put("restId", parts[0]);
+                      } else {
+                          to = node.optString("customerNumber", "");
+                          push.put("body", name + " is on the way to pick you up.");
+                      }
+                      if (!to.isEmpty()) {
+                          push.put("customerPhone", to);
+                          httpPostJson(WORKER_URL, push.toString());
+                      }
+
+                      bumpDailyCount(base + "/driverCounted.json", me);
+                  } catch (Exception ignored) {}
+              }
+
+              // +1 on taxi_drivers/{me}/rideCountToday exactly once per job (guard flag on the job itself, shared with
+              // index.html / driver.html so a job is never counted twice).
+              private static void bumpDailyCount(String guardUrl, String me) {
+                  try {
+                      String[] g = httpGetEtag(guardUrl);
+                      if (g == null || g[1] == null || !g[1].trim().equals("null")) return;
+                      if (httpPutCond(guardUrl, "true", g[0]) != 200) return;
+                      String cu = DB_URL + "/taxi_drivers/" + enc(me) + "/rideCountToday.json";
+                      String today = dayKey(System.currentTimeMillis());
+                      for (int i = 0; i < 4; i++) {
+                          String[] c = httpGetEtag(cu);
+                          if (c == null) return;
+                          long count = 1;
+                          String b = c[1] == null ? "null" : c[1].trim();
+                          if (!b.equals("null")) {
+                              JSONObject o = new JSONObject(b);
+                              if (today.equals(o.optString("date", ""))) count = o.optLong("count", 0L) + 1;
+                          }
+                          JSONObject n = new JSONObject();
+                          n.put("date", today);
+                          n.put("count", count);
+                          int code = httpPutCond(cu, n.toString(), c[0]);
+                          if (code != 412) return;
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              // GET with the ETag Firebase assigns to this exact node value. Returns {etag, body} or null.
+              private static String[] httpGetEtag(String url) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = (HttpURLConnection) new URL(url).openConnection();
+                      c.setRequestMethod("GET");
+                      c.setRequestProperty("X-Firebase-ETag", "true");
+                      c.setConnectTimeout(8000);
+                      c.setReadTimeout(8000);
+                      if (c.getResponseCode() != 200) return null;
+                      String etag = c.getHeaderField("ETag");
+                      if (etag == null) return null;
+                      InputStream in = c.getInputStream();
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[1024];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      in.close();
+                      return new String[] { etag, out.toString("UTF-8") };
+                  } catch (Exception e) {
+                      return null;
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+
+              // PUT that only succeeds if the node still has this ETag. Returns the HTTP status (200 ok, 412 changed), -1 on error.
+              private static int httpPutCond(String url, String jsonBody, String etag) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = (HttpURLConnection) new URL(url).openConnection();
+                      c.setRequestMethod("PUT");
+                      c.setConnectTimeout(8000);
+                      c.setReadTimeout(8000);
+                      c.setDoOutput(true);
+                      c.setRequestProperty("Content-Type", "application/json");
+                      c.setRequestProperty("if-match", etag);
+                      byte[] body = jsonBody.getBytes("UTF-8");
+                      c.setFixedLengthStreamingMode(body.length);
+                      OutputStream os = c.getOutputStream();
+                      os.write(body);
+                      os.close();
+                      return c.getResponseCode();
+                  } catch (Exception e) {
+                      return -1;
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+
+              private static void httpPostJson(String url, String jsonBody) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = (HttpURLConnection) new URL(url).openConnection();
+                      c.setRequestMethod("POST");
+                      c.setConnectTimeout(8000);
+                      c.setReadTimeout(8000);
+                      c.setDoOutput(true);
+                      c.setRequestProperty("Content-Type", "application/json");
+                      byte[] body = jsonBody.getBytes("UTF-8");
+                      c.setFixedLengthStreamingMode(body.length);
+                      OutputStream os = c.getOutputStream();
+                      os.write(body);
+                      os.close();
+                      c.getResponseCode();
+                  } catch (Exception ignored) {
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+
+              private static boolean httpPut(String url, String jsonBody) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = (HttpURLConnection) new URL(url).openConnection();
+                      c.setRequestMethod("PUT");
+                      c.setConnectTimeout(8000);
+                      c.setReadTimeout(8000);
+                      c.setDoOutput(true);
+                      c.setRequestProperty("Content-Type", "application/json");
+                      byte[] body = jsonBody.getBytes("UTF-8");
+                      c.setFixedLengthStreamingMode(body.length);
+                      OutputStream os = c.getOutputStream();
+                      os.write(body);
+                      os.close();
+                      int code = c.getResponseCode();
+                      return code >= 200 && code < 300;
+                  } catch (Exception e) {
+                      return false;
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+          }
+          EOF
+
+
+          cat > "$PKG_PATH/RingingActivity.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.app.Activity;
+          import android.app.KeyguardManager;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          // Full-screen "incoming alert" screen shown on top of the lock
+          // screen while the app was fully closed. Shared by both portals:
+          // shows Accept/Reject for rides (driver portal), Accept/Open App
+          // for orders (partner portal — rejection needs a typed reason,
+          // which only the web app's own modal can collect).
+          public class RingingActivity extends Activity {
+              private String alertId;
+              private String kind; // "ride" / "delivery" / "order"
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  if (Build.VERSION.SDK_INT >= 27) {
+                      setShowWhenLocked(true);
+                      setTurnScreenOn(true);
+                      KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                      if (km != null) km.requestDismissKeyguard(this, null);
+                  } else {
+                      getWindow().addFlags(
+                          WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                              | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                              | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                              | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                      );
+                  }
+
+                  kind = getIntent().getStringExtra("kind");
+                  alertId = getIntent().getStringExtra("id");
+                  String title = getIntent().getStringExtra("title");
+                  String body = getIntent().getStringExtra("body");
+                  String defaultTitle = "delivery".equals(kind) ? "New Delivery"
+                      : "order".equals(kind) ? "New Order"
+                      : "operator".equals(kind) ? "New order" : "New Ride Request";
+
+                  if ("operator".equals(kind)) {
+                      if (Build.VERSION.SDK_INT >= 21) getWindow().setStatusBarColor(Color.parseColor("#16a34a"));
+                      setContentView(buildOperatorLayout(
+                          title != null ? title : defaultTitle,
+                          body != null ? body : ""
+                      ));
+                  } else {
+                      setContentView(buildLayout(
+                          title != null ? title : defaultTitle,
+                          body != null ? body : ""
+                      ));
+                  }
+              }
+
+              private LinearLayout buildLayout(String title, String body) {
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER);
+                  root.setPadding(60, 60, 60, 60);
+                  root.setBackgroundColor(Color.parseColor("#1a1a2e"));
+
+                  TextView titleView = new TextView(this);
+                  titleView.setText(title);
+                  titleView.setTextColor(Color.WHITE);
+                  titleView.setTextSize(24);
+                  titleView.setGravity(Gravity.CENTER);
+                  root.addView(titleView);
+
+                  TextView bodyView = new TextView(this);
+                  bodyView.setText(body);
+                  bodyView.setTextColor(Color.LTGRAY);
+                  bodyView.setTextSize(16);
+                  bodyView.setGravity(Gravity.CENTER);
+                  bodyView.setPadding(0, 24, 0, 80);
+                  root.addView(bodyView);
+
+                  // Single action: open the app. No native Accept, no
+                  // native Reject — every decision (accept, reject/skip)
+                  // happens inside the app itself via the normal in-app
+                  // popup once it's open.
+                  Button openBtn = new Button(this);
+                  openBtn.setText("OPEN APP");
+                  openBtn.setBackgroundColor(Color.parseColor("#22c55e"));
+                  openBtn.setTextColor(Color.WHITE);
+                  openBtn.setOnClickListener(v -> finishWith("open"));
+                  root.addView(openBtn);
+
+                  if ("operator".equals(kind)) {
+                      Button dismissBtn = new Button(this);
+                      dismissBtn.setText("DISMISS");
+                      dismissBtn.setOnClickListener(v -> finishWith("dismiss"));
+                      root.addView(dismissBtn);
+                  }
+
+                  return root;
+              }
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+              }
+
+              private android.graphics.drawable.GradientDrawable rounded(int fill, int radiusDp, int stroke) {
+                  android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+                  g.setColor(fill);
+                  g.setCornerRadius(dp(radiusDp));
+                  if (stroke != 0) g.setStroke(dp(2), stroke);
+                  return g;
+              }
+
+              // Operator Panel order alert: clean white + green screen.
+              private LinearLayout buildOperatorLayout(String title, String body) {
+                  final int GREEN = Color.parseColor("#16a34a");
+                  final int DARK_GREEN = Color.parseColor("#14532d");
+                  final int SOFT_GREEN = Color.parseColor("#f0fdf4");
+                  final int LINE_GREEN = Color.parseColor("#bbf7d0");
+                  final int MATCH = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+                  final int WRAP = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.WHITE);
+
+                  // Title arrives as "<Malayalam new-order text> \u2014 <shop> \u00b7 <total>":
+                  // the first part is the big green header, the rest is the card title.
+                  String headerText = "\u0d2a\u0d41\u0d24\u0d3f\u0d2f \u0d13\u0d7c\u0d21\u0d7c";
+                  String cardTitle = title;
+                  int sepIdx = title != null ? title.indexOf(" \u2014 ") : -1;
+                  if (sepIdx > 0) {
+                      headerText = title.substring(0, sepIdx);
+                      cardTitle = title.substring(sepIdx + 3);
+                  }
+
+                  TextView header = new TextView(this);
+                  header.setText(headerText);
+                  header.setTextColor(Color.WHITE);
+                  header.setTextSize(24);
+                  header.setTypeface(null, android.graphics.Typeface.BOLD);
+                  header.setGravity(Gravity.CENTER);
+                  header.setBackgroundColor(GREEN);
+                  header.setPadding(dp(20), dp(18), dp(20), dp(18));
+                  root.addView(header, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  LinearLayout center = new LinearLayout(this);
+                  center.setOrientation(LinearLayout.VERTICAL);
+                  center.setGravity(Gravity.CENTER);
+                  center.setPadding(dp(22), dp(22), dp(22), dp(22));
+                  root.addView(center, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setBackground(rounded(SOFT_GREEN, 20, LINE_GREEN));
+                  card.setPadding(dp(22), dp(22), dp(22), dp(22));
+                  center.addView(card, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  TextView titleView = new TextView(this);
+                  titleView.setText(cardTitle);
+                  titleView.setTextColor(DARK_GREEN);
+                  titleView.setTextSize(22);
+                  titleView.setTypeface(null, android.graphics.Typeface.BOLD);
+                  card.addView(titleView, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  View line = new View(this);
+                  line.setBackgroundColor(LINE_GREEN);
+                  LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(MATCH, dp(1));
+                  lineLp.setMargins(0, dp(14), 0, dp(10));
+                  card.addView(line, lineLp);
+
+                  // body arrives as "items . Total: Rs.. . customer" -> one tidy line each
+                  for (String part : body.split(" \u00b7 ")) {
+                      if (part.trim().isEmpty()) continue;
+                      TextView t = new TextView(this);
+                      t.setText(part.trim());
+                      t.setTextColor(Color.parseColor("#1f2937"));
+                      t.setTextSize(17);
+                      t.setTypeface(null, android.graphics.Typeface.BOLD);
+                      t.setPadding(0, dp(4), 0, dp(4));
+                      card.addView(t, new LinearLayout.LayoutParams(MATCH, WRAP));
+                  }
+
+                  LinearLayout buttons = new LinearLayout(this);
+                  buttons.setOrientation(LinearLayout.VERTICAL);
+                  buttons.setPadding(dp(22), 0, dp(22), dp(28));
+                  root.addView(buttons, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  Button openBtn = new Button(this);
+                  openBtn.setText("OPEN APP");
+                  openBtn.setTextColor(Color.WHITE);
+                  openBtn.setTextSize(16);
+                  openBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+                  openBtn.setBackground(rounded(GREEN, 14, 0));
+                  openBtn.setOnClickListener(v -> finishWith("open"));
+                  LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(MATCH, dp(54));
+                  buttons.addView(openBtn, openLp);
+
+                  Button dismissBtn = new Button(this);
+                  dismissBtn.setText("DISMISS");
+                  dismissBtn.setTextColor(GREEN);
+                  dismissBtn.setTextSize(15);
+                  dismissBtn.setBackground(rounded(Color.WHITE, 14, GREEN));
+                  dismissBtn.setOnClickListener(v -> finishWith("dismiss"));
+                  LinearLayout.LayoutParams disLp = new LinearLayout.LayoutParams(MATCH, dp(50));
+                  disLp.setMargins(0, dp(12), 0, 0);
+                  buttons.addView(dismissBtn, disLp);
+
+                  return root;
+              }
+
+              private void finishWith(String action) {
+                  // Operator alert: just open the app (no portal/action forwarding)
+                  // and clear the silent notification.
+                  if ("operator".equals(kind)) {
+                      stopService(new Intent(this, RingingService.class));
+                      if (!"dismiss".equals(action)) {
+                          Intent open = new Intent(this, MainActivity.class);
+                          open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                          startActivity(open);
+                      }
+                      finish();
+                      return;
+                  }
+                  // Deliberately NOT stopping RingingService here anymore —
+                  // tapping OPEN APP should only open the app, not close the
+                  // alert. The sound/vibration/notification keep going until
+                  // the person actually accepts or cancels inside
+                  // driver.html/partner.html (which calls
+                  // RingControl.stopRinging()), or — driver side only — the
+                  // service's own 25s AUTO_STOP_MS timeout fires.
+
+                  Intent launch = new Intent(this, MainActivity.class);
+                  launch.putExtra("kind", kind);
+                  launch.putExtra("action", action);
+                  launch.putExtra("id", alertId);
+                  launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  startActivity(launch);
+                  finish();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  // Ignore back button — user must tap one of the buttons,
+                  // same as an incoming call screen.
+              }
+          }
+          EOF
+
+      # ---- WHY THIS STEP EXISTS ----
+      # Without it, every build used Gradle's DEFAULT debug keystore, which
+      # is auto-generated on first use. GitHub Actions gives you a brand new
+      # empty machine every run, so a NEW random keystore was generated on
+      # every single build. Android refuses to install an APK signed with a
+      # different key over an already-installed app with the same package
+      # name — so every update forced an uninstall first.
+      #
+      # Fix: sign every build with the SAME keystore file, stored once as a
+      # GitHub secret. To set this up (one-time):
+      #   1. On any computer with a JDK installed, run:
+      #        keytool -genkeypair -v -keystore nesh-release.keystore \
+      #          -alias nesh -keyalg RSA -keysize 2048 -validity 10000
+      #      (pick your own passwords; write them down — you cannot recover them)
+      #   2. Base64-encode it:
+      #        base64 -w0 nesh-release.keystore > keystore.b64   (Linux)
+      #        base64 -i nesh-release.keystore -o keystore.b64   (macOS)
+      #   3. In your GitHub repo: Settings → Secrets and variables → Actions
+      #      → New repository secret. Add these 4 secrets:
+      #        ANDROID_KEYSTORE_BASE64   <- contents of keystore.b64
+      #        ANDROID_KEYSTORE_PASSWORD <- password you set in step 1
+      #        ANDROID_KEY_ALIAS         <- "nesh" (or whatever alias you used)
+      #        ANDROID_KEY_PASSWORD      <- key password you set in step 1
+      #   4. IMPORTANT: back up nesh-release.keystore somewhere safe (e.g. a
+      #      password manager). If you ever lose it, you can NEVER publish an
+      #      update to people who already installed the app — they'd have to
+      #      uninstall and reinstall fresh, one time, forever after.
+      - name: Set up persistent signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — falling back to Gradle's throwaway debug keystore. Updates will keep forcing an uninstall until you add the 4 signing secrets (see comments in this workflow)."
+          else
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/nesh-release.keystore"
+          fi
+
+      - name: Set app version + apply persistent signing config
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          GRADLE="android/app/build.gradle"
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="1.0.${{ github.run_number }}"
+
+          # Every build gets a strictly increasing versionCode (the GitHub
+          # Actions run number) so the app can tell "is there something
+          # newer than what I have" just by comparing two integers.
+          sed -i "s/versionCode [0-9]*/versionCode ${VERSION_CODE}/" "$GRADLE" || true
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" "$GRADLE" || true
+          if ! grep -q "versionCode" "$GRADLE"; then
+            sed -i "/defaultConfig {/a\\        versionCode ${VERSION_CODE}\n        versionName \"${VERSION_NAME}\"" "$GRADLE"
+          fi
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            python3 - "$GRADLE" "$RUNNER_TEMP/nesh-release.keystore" << 'PYEOF'
+          import sys, re
+          gradle_path, keystore_path = sys.argv[1], sys.argv[2]
+          with open(gradle_path) as f:
+              content = f.read()
+          signing_block = '''
+              signingConfigs {
+                  nesh {
+                      storeFile file("%s")
+                      storePassword System.getenv("NESH_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("NESH_KEY_ALIAS")
+                      keyPassword System.getenv("NESH_KEY_PASSWORD")
+                  }
+              }
+          ''' % keystore_path.replace("\\", "\\\\")
+          content = content.replace("android {", "android {\n" + signing_block, 1)
+          # Point both debug and release build types at the same signing
+          # config, so the same command (assembleDebug) always produces a
+          # consistently-signed, installable-as-an-update APK.
+          content = re.sub(
+              r"(buildTypes\s*\{)",
+              r"\1\n        debug {\n            signingConfig signingConfigs.nesh\n        }\n        release {\n            signingConfig signingConfigs.nesh\n        }",
+              content,
+              count=1,
+          )
+          with open(gradle_path, 'w') as f:
+              f.write(content)
+          PYEOF
+          fi
+
+      # Resolve independent portal build counters BEFORE baking them into the HTML.
+      # The Android package still has one global versionCode, but Driver and Partner
+      # each carry their own in-app build number so only the selected portal prompts.
+      - name: Resolve app-specific update counters
+        id: app_versions
+        env:
+          DB_URL: ${{ secrets.FIREBASE_DB_URL }}
+          TARGET_INPUT: ${{ github.event.inputs.update_for }}
+          FORCE_DRIVER_INPUT: ${{ github.event.inputs.force_driver_update }}
+          FORCE_PARTNER_INPUT: ${{ github.event.inputs.force_partner_update }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN_NUMBER: ${{ github.run_number }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          TARGET=all
+          if [ -n "$TARGET_INPUT" ]; then TARGET="$TARGET_INPUT"; fi
+          DRV_TAG=false; PAR_TAG=false
+          if echo "$COMMIT_MSG" | grep -qi '\[driver-only\]'; then DRV_TAG=true; fi
+          if echo "$COMMIT_MSG" | grep -qi '\[partner-only\]'; then PAR_TAG=true; fi
+          if [ "$DRV_TAG" = "true" ] && [ "$PAR_TAG" = "false" ]; then TARGET=driver; fi
+          if [ "$PAR_TAG" = "true" ] && [ "$DRV_TAG" = "false" ]; then TARGET=partner; fi
+
+          FORCE_DRIVER=false; FORCE_PARTNER=false
+          if [ "$FORCE_DRIVER_INPUT" = "true" ] || echo "$COMMIT_MSG" | grep -qi '\[force-driver\]'; then FORCE_DRIVER=true; fi
+          if [ "$FORCE_PARTNER_INPUT" = "true" ] || echo "$COMMIT_MSG" | grep -qi '\[force-partner\]'; then FORCE_PARTNER=true; fi
+          # A force flag only applies when this run actually targets that app.
+          if [ "$TARGET" != "all" ] && [ "$TARGET" != "driver" ]; then FORCE_DRIVER=false; fi
+          if [ "$TARGET" != "all" ] && [ "$TARGET" != "partner" ]; then FORCE_PARTNER=false; fi
+
+          # Safety: a forced update shows a blocking screen the user cannot leave.
+          # Without the persistent signing keystore the new APK cannot install over
+          # the old one, and without FIREBASE_DB_URL the prompt is never announced,
+          # so refuse to build a forced update in either case.
+          if [ "$FORCE_DRIVER" = "true" ] || [ "$FORCE_PARTNER" = "true" ]; then
+            if [ -z "$KEYSTORE_BASE64" ]; then
+              echo "::error::Forced update requested but ANDROID_KEYSTORE_BASE64 is not set. The APK would be signed with a throwaway key and could not install over the installed app, locking users on the blocking screen."
+              exit 1
+            fi
+            if [ -z "$DB_URL" ]; then
+              echo "::error::Forced update requested but FIREBASE_DB_URL is not set, so the update could never be announced."
+              exit 1
+            fi
+          fi
+
+          if [ -n "$DB_URL" ]; then
+            curl -fsS "${DB_URL}/appConfig/latestVersion.json" -o prev.json || { echo "Could not read Firebase appConfig/latestVersion; refusing to guess the other portal's build counter."; exit 1; }
+          else
+            printf '{"build":%s,"driverBuild":%s,"partnerBuild":%s}' "$RUN_NUMBER" "$RUN_NUMBER" "$RUN_NUMBER" > prev.json
+            echo "FIREBASE_DB_URL not set: using this run number as the baseline for both portals; Firebase announcements will be skipped."
+          fi
+
+          TARGET="$TARGET" FORCE_DRIVER="$FORCE_DRIVER" FORCE_PARTNER="$FORCE_PARTNER" RUN_NUMBER="$RUN_NUMBER" python3 - <<'PYEOF'
+          import json, os
+          try:
+              prev=json.load(open('prev.json')) or {}
+          except Exception:
+              prev={}
+          if not isinstance(prev, dict): prev={}
+          def num(k, default=0):
+              try: return int(prev.get(k, default) or 0)
+              except Exception: return default
+          run=int(os.environ['RUN_NUMBER'])
+          target=os.environ['TARGET']
+          driver=num('driverBuild', num('build', 0))
+          partner=num('partnerBuild', num('build', 0))
+          force_driver=num('forceDriverBuild', 0)
+          force_partner=num('forcePartnerBuild', 0)
+          if target in ('all','driver'):
+              driver=run
+              if os.environ['FORCE_DRIVER']=='true': force_driver=run
+          if target in ('all','partner'):
+              partner=run
+              if os.environ['FORCE_PARTNER']=='true': force_partner=run
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              out.write(f'driver_build={driver}\n')
+              out.write(f'partner_build={partner}\n')
+              out.write(f'target={target}\n')
+              out.write(f'force_driver={str(os.environ["FORCE_DRIVER"]=="true").lower()}\n')
+              out.write(f'force_partner={str(os.environ["FORCE_PARTNER"]=="true").lower()}\n')
+          print(f'Target={target}; Driver build={driver}; Partner build={partner}; Force Driver={force_driver}; Force Partner={force_partner}')
+          PYEOF
+
+      # Each HTML portal compares its own baked counter with its own Firebase field.
+      - name: Bake separate Driver and Partner build numbers
+        env:
+          DRIVER_BUILD: ${{ steps.app_versions.outputs.driver_build }}
+          PARTNER_BUILD: ${{ steps.app_versions.outputs.partner_build }}
+        run: |
+          sed -i "s/window.NESH_BUILD_NUMBER = [0-9]*;/window.NESH_BUILD_NUMBER = ${DRIVER_BUILD};/" www/driver.html
+          sed -i "s/window.NESH_BUILD_NUMBER = [0-9]*;/window.NESH_BUILD_NUMBER = ${PARTNER_BUILD};/" www/partner.html
+          grep -q "window.NESH_BUILD_NUMBER = ${DRIVER_BUILD};" www/driver.html || { echo "::error::Could not bake build number into www/driver.html"; exit 1; }
+          grep -q "window.NESH_BUILD_NUMBER = ${PARTNER_BUILD};" www/partner.html || { echo "::error::Could not bake build number into www/partner.html"; exit 1; }
+          echo "Driver HTML:"; grep -o "NESH_BUILD_NUMBER = [0-9]*" www/driver.html
+          echo "Partner HTML:"; grep -o "NESH_BUILD_NUMBER = [0-9]*" www/partner.html
+
+      - name: Add OTA helper script to every page
+        run: node dp-ota-inject.js www
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build debug APK
+        working-directory: android
+        env:
+          NESH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NESH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NESH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: chmod +x gradlew && ./gradlew assembleDebug
+
+      # ---- Diagnostic: find the exact <service> Android kills on swipe ----
+      # By default a foreground service is stopped the moment its app is
+      # swiped away from Recents — that's plain Android behaviour
+      # (android:stopWithTask defaults to true), not something OEM battery/
+      # autostart settings control. Apps like Swiggy's driver app survive a
+      # swipe because their location service is declared with
+      # android:stopWithTask="false" in the manifest.
+      # @capgo/background-geolocation's own service (inside its AAR) isn't
+      # visible in this repo's source AndroidManifest.xml — it only appears
+      # after Gradle's manifest merger runs during the build above. This
+      # step greps the merged manifest Gradle already produced and prints
+      # every <service> with foregroundServiceType="location", so the exact
+      # android:name can be read straight from the build log instead of
+      # guessed. Once we have that name, a matching <service ... tools:node
+      # ="merge" android:stopWithTask="false" /> entry can be added to this
+      # app's own AndroidManifest.xml (in the step above) to override it.
+      - name: Print merged manifest's location service (for stopWithTask fix)
+        working-directory: android
+        run: |
+          MERGED=$(find app/build/intermediates -iname "AndroidManifest.xml" -path "*merged_manifest*" -o -iname "AndroidManifest.xml" -path "*merged_manifests*" 2>/dev/null | head -1)
+          if [ -z "$MERGED" ]; then
+            echo "Could not locate the merged manifest under app/build/intermediates — listing what's there instead:"
+            find app/build/intermediates -iname "AndroidManifest.xml" 2>/dev/null
+          else
+            echo "Merged manifest: $MERGED"
+            echo "---- <service> entries with foregroundServiceType=\"location\" ----"
+            grep -B2 -A6 'foregroundServiceType="location"' "$MERGED" || echo "(none found — plugin may declare it without this attribute; showing all <service> entries instead)"
+            grep -B2 -A6 '<service' "$MERGED"
+          fi
+
+      - name: Upload the built APK (for you to download from the Actions tab)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nesh-app-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      # ---- Publishes the APK somewhere phones can download it from ----
+      # This is what makes the in-app "UPDATE" banner (added to
+      # index.html/driver.html/partner.html) work: it points people at this
+      # release's APK URL. Every push to main creates a new tagged release.
+      - name: Publish APK to a GitHub Release
+        id: release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+          generate_release_notes: true
+
+      # ---- Tells the app in people's pockets that an update exists ----
+      # Writes { build, name, apkUrl } to appConfig/latestVersion in your
+      # Firebase Realtime Database. The auto-update banner reads this path.
+      # Needs a FIREBASE_DB_URL secret, e.g.
+      #   https://your-project-id-default-rtdb.firebaseio.com
+      # This only works if your Database Rules allow writes to
+      # "appConfig" — if they don't, either open that one path up for
+      # writes, or add a FIREBASE_DB_AUTH secret (a database secret / ID
+      # token) and append `&auth=$FIREBASE_DB_AUTH` to the URL below.
+      - name: Announce app-specific versions to Firebase
+        env:
+          DB_URL: ${{ secrets.FIREBASE_DB_URL }}
+          APK_URL: ${{ steps.release.outputs.url }}
+          DRIVER_BUILD: ${{ steps.app_versions.outputs.driver_build }}
+          PARTNER_BUILD: ${{ steps.app_versions.outputs.partner_build }}
+          FORCE_DRIVER: ${{ steps.app_versions.outputs.force_driver }}
+          FORCE_PARTNER: ${{ steps.app_versions.outputs.force_partner }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -z "$DB_URL" ]; then
+            echo "::warning::FIREBASE_DB_URL secret not set - build completed, but update announcements were skipped."
+            exit 0
+          fi
+          ASSET_URL="$(echo "$APK_URL" | sed 's#/tag/#/download/#')/app-debug.apk"
+          export ASSET_URL
+          python3 - <<'PYEOF' > payload.json
+          import json, os
+          e = os.environ
+          p = {
+              "build": int(e["RUN_NUMBER"]),
+              "name": "1.0." + e["RUN_NUMBER"],
+              "apkUrl": e["ASSET_URL"],
+              "driverBuild": int(e["DRIVER_BUILD"]),
+              "partnerBuild": int(e["PARTNER_BUILD"]),
+          }
+          # Force markers are only written when this run forces that app; otherwise
+          # they are left untouched in Firebase (PATCH), so an earlier force or an
+          # operator-panel setting is never wiped by a normal build.
+          if e["FORCE_DRIVER"] == "true": p["forceDriverBuild"] = int(e["RUN_NUMBER"])
+          if e["FORCE_PARTNER"] == "true": p["forcePartnerBuild"] = int(e["RUN_NUMBER"])
+          print(json.dumps(p))
+          PYEOF
+          cat payload.json
+          curl -fsS -X PATCH -H 'Content-Type: application/json' -d @payload.json "${DB_URL}/appConfig/latestVersion.json"
