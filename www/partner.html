@@ -16,6 +16,44 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
+/* Save / share a file so every Export works in the Android (Capacitor) app AND in a normal browser.
+   Android app: write the file to the app cache (Filesystem plugin) and open the share sheet
+   (Save to Drive / Files / WhatsApp / email). Browser: normal download.
+   Returns 'shared' | 'saved' | 'downloaded' | 'cancelled'; throws on a real failure. */
+window.neshSaveBlob = async function (blob, filename) {
+  filename = String(filename || 'file').replace(/[\\\/:*?"<>|]+/g, '-');
+  var cap = window.Capacitor, P = cap && cap.Plugins;
+  var native = !!(cap && ((typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) || (cap.getPlatform && cap.getPlatform() !== 'web')));
+  function isCancel(e) { return /cancel|abort|dismiss/i.test(String(e && (e.message || e))); }
+  if (native) {
+    try {
+      if (P && P.Filesystem) {
+        var b64 = await new Promise(function (res, rej) {
+          var fr = new FileReader();
+          fr.onload = function () { res(String(fr.result).split(',')[1] || ''); };
+          fr.onerror = function () { rej(fr.error || new Error('read failed')); };
+          fr.readAsDataURL(blob);
+        });
+        var w = await P.Filesystem.writeFile({ path: filename, data: b64, directory: 'CACHE', recursive: true });
+        if (P.Share) { await P.Share.share({ title: filename, dialogTitle: 'Save / share file', url: w.uri }); return 'shared'; }
+        return 'saved';
+      }
+      var f = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: filename }); return 'shared'; }
+      throw new Error('This app build cannot save files yet (needs the Filesystem + Share plugins)');
+    } catch (e) { if (isCancel(e)) return 'cancelled'; throw e; }
+  }
+  var url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+  return 'downloaded';
+};
+window.neshSaveXlsx = function (wb, filename) {
+  var arr = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return window.neshSaveBlob(new Blob([arr], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
+};
+</script>
+<script>
   /* Already logged in as operator: skip the login screen flash and show the Operator Panel straight away.
      (init() runs only after Firebase has loaded, so until then the login screen used to be visible.) */
   try { if (localStorage.getItem('asfood_is_operator') === '1') document.documentElement.classList.add('op-boot'); } catch (e) {}
@@ -2761,6 +2799,8 @@
 
       <h3 style="color:#15803d; font-size:14px; margin:22px 0 6px;">⏰ Timed notifications</h3>
       <p class="op-note">Sent automatically at the chosen time. If you pick a time that passed less than 30 minutes ago it is sent right away.</p>
+      <button type="button" class="op-btn" style="width:auto;padding:8px 14px;font-size:.8rem;margin:0 0 8px;" onclick="opNsExportXlsx()">📤 Export to Excel</button>
+      <button type="button" class="op-btn" id="op-ns-expphoto-btn" style="width:auto;padding:8px 14px;font-size:.8rem;margin:0 0 8px 8px;" onclick="opNsExportPhotos()">📷 Export photos (zip)</button>
       <div id="op-ns-sched-list"></div>
       <p class="op-note" id="op-ns-form-title" style="font-weight:600;margin:14px 0 6px;">New timed notification</p>
       <input type="text" id="op-ns-title" maxlength="100" placeholder="Title (e.g. 🎉 Lunch offer!)" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
@@ -2778,15 +2818,26 @@
       <p class="op-note" style="margin:0 0 4px;">Each message above has its own text, photo and time. Add as many as you like (morning, noon, night), then press Save. Repeat / customers / important below apply to all of them.</p>
       <div id="op-ns-queue" style="margin-bottom:8px;"></div>
       <p class="op-note" style="margin:0 0 4px;">Repeat</p>
-      <select id="op-ns-repeat" onchange="opNsRepeatChanged()" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;"><option value="daily">Every day</option><option value="days">Chosen weekdays</option><option value="once">One date only</option></select>
+      <select id="op-ns-repeat" onchange="opNsRepeatChanged()" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;"><option value="daily">Every day</option><option value="days">Weekly plan (Day 1 – Day 7)</option><option value="once">One date only</option></select>
       <div id="op-ns-days-wrap" style="display:none;margin-bottom:8px;color:#15803d;font-size:.85rem;">
-        <label><input type="checkbox" class="op-ns-day" value="1"> Mon</label> &nbsp;
-        <label><input type="checkbox" class="op-ns-day" value="2"> Tue</label> &nbsp;
-        <label><input type="checkbox" class="op-ns-day" value="3"> Wed</label> &nbsp;
-        <label><input type="checkbox" class="op-ns-day" value="4"> Thu</label> &nbsp;
-        <label><input type="checkbox" class="op-ns-day" value="5"> Fri</label> &nbsp;
-        <label><input type="checkbox" class="op-ns-day" value="6"> Sat</label> &nbsp;
-        <label><input type="checkbox" class="op-ns-day" value="0"> Sun</label>
+        <p class="op-note" style="margin:0 0 6px;">Tick the day(s) for the message you are adding, then press "Add this message to the list". Do this for every day with its own message — Day 1 = Monday … Day 7 = Sunday.</p>
+        <label style="display:block;"><input type="checkbox" class="op-ns-day" value="1"> Day 1 · Monday</label>
+        <label style="display:block;"><input type="checkbox" class="op-ns-day" value="2"> Day 2 · Tuesday</label>
+        <label style="display:block;"><input type="checkbox" class="op-ns-day" value="3"> Day 3 · Wednesday</label>
+        <label style="display:block;"><input type="checkbox" class="op-ns-day" value="4"> Day 4 · Thursday</label>
+        <label style="display:block;"><input type="checkbox" class="op-ns-day" value="5"> Day 5 · Friday</label>
+        <label style="display:block;"><input type="checkbox" class="op-ns-day" value="6"> Day 6 · Saturday</label>
+        <label style="display:block;"><input type="checkbox" class="op-ns-day" value="0"> Day 7 · Sunday</label>
+        <div style="margin-top:12px;padding:10px;border:1px dashed #b7d3be;border-radius:8px;background:#f0fdf4;">
+          <p class="op-note" style="margin:0 0 6px;font-weight:600;">📥 Import from Excel</p>
+          <p class="op-note" style="margin:0 0 8px;">Excel / CSV columns: <b>Day</b> (1–7, or 1,2,3, or Monday), <b>Time</b> (e.g. 09:30 or 9:30 AM), <b>Title</b>, <b>Body</b>, <b>Image</b> (optional: https link, or the photo file name e.g. day1.jpg). The old weekly-plan messages are <b>replaced</b> by the file's rows (old ones are deleted only when you press Save).</p>
+          <input type="file" id="op-ns-xl-input" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/comma-separated-values" style="display:none;" onchange="opNsImportXlsx(event)">
+          <button type="button" class="op-btn" style="width:auto;padding:8px 14px;font-size:.8rem;margin:0 8px 6px 0;" onclick="document.getElementById('op-ns-xl-input').click()">📥 Import Excel</button>
+          <button type="button" class="op-btn" style="width:auto;padding:8px 14px;font-size:.8rem;margin:0 8px 6px 0;" onclick="opNsXlTemplate()">⬇️ Sample file</button>
+          <input type="file" id="op-ns-ph-input" accept="image/*,.zip,application/zip,application/x-zip-compressed" multiple style="display:none;" onchange="opNsImportPhotos(event)">
+          <button type="button" class="op-btn" style="width:auto;padding:8px 14px;font-size:.8rem;margin:0 0 6px 0;" onclick="document.getElementById('op-ns-ph-input').click()">📷 Import photos</button>
+          <p class="op-note" style="margin:6px 0 0;">Photos: write the photo file name in the Image column, press <b>Import Excel</b>, then <b>Import photos</b> and pick the pictures (or one .zip of them). They are matched by file name and uploaded.</p>
+        </div>
       </div>
       <div id="op-ns-date-wrap" style="display:none;"><input type="date" id="op-ns-date" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;"></div>
       <p class="op-note" style="margin:0 0 4px;">Send to which customers? (zone = the zone of their last known location)</p>
@@ -4721,6 +4772,7 @@
   // to the build number you want to release (a forced update ignores this switch).
   var ALLOW_FIELD = 'allowPartnerBuild';
   var lastCheckAt = 0;
+  var diagText = '';   // e.g. "installed 57 → new 60", shown in the banner so a repeat prompt can be diagnosed
 
   // Never block a restaurant while a NEW ORDER popup is waiting for accept/reject:
   // the banner is shown instead, and the blocking screen appears once it is handled.
@@ -4764,7 +4816,7 @@
       'align-items:center;justify-content:space-between;gap:10px;' +
       'font-family:sans-serif;font-size:14px;box-shadow:0 -2px 10px rgba(0,0,0,.35);';
     var label = document.createElement('span');
-    label.textContent = 'New update available' + (versionName ? ' (' + versionName + ')' : '');
+    label.textContent = 'New update available' + (versionName ? ' (' + versionName + ')' : '') + (diagText ? ' · ' + diagText : '');
     var btn = document.createElement('button');
     btn.textContent = 'UPDATE';
     btn.style.cssText = 'background:#22c55e;color:#fff;border:0;border-radius:6px;' +
@@ -4852,17 +4904,28 @@
   // An old OTA bundle can carry an OLDER baked NESH_BUILD_NUMBER than the APK that is
   // installed; using the larger of the two stops a freshly updated app being forced again.
   function getNativeBuild(cb) {
+    // Two independent sources, the larger wins: the Capgo updater's builtin versionName (1.0.<run>)
+    // and @capacitor/app getInfo().build (= versionCode = the same run number). If one of them
+    // is missing or fails, the other still stops an already-updated app asking to update again.
+    var best = 0, pending = 0, finished = false;
+    function done() { if (!finished && pending === 0) { finished = true; cb(best); } }
+    function take(n) { n = parseInt(n, 10) || 0; if (n > best) best = n; }
+    function lastNum(v) { var m = String(v || '').match(/(\d+)\s*$/); return m ? m[1] : 0; }
     try {
-      var U = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorUpdater;
+      var P = window.Capacitor && window.Capacitor.Plugins;
+      var U = P && P.CapacitorUpdater;
       if (U && U.getBuiltinVersion) {
-        U.getBuiltinVersion().then(function (r) {
-          var m = String((r && r.version) || '').match(/(\d+)\s*$/);
-          cb(m ? parseInt(m[1], 10) : 0);
-        }).catch(function () { cb(0); });
-        return;
+        pending++;
+        U.getBuiltinVersion().then(function (r) { take(lastNum(r && r.version)); }).catch(function () {}).then(function () { pending--; done(); });
+      }
+      var A = P && P.App;
+      if (A && A.getInfo) {
+        pending++;
+        A.getInfo().then(function (r) { take(r && r.build); take(lastNum(r && r.version)); }).catch(function () {}).then(function () { pending--; done(); });
       }
     } catch (e) {}
-    cb(0);
+    setTimeout(function () { if (!finished) { finished = true; cb(best); } }, 2500);   // never hang
+    if (pending === 0) done();
   }
 
   function checkForUpdate() {
@@ -4875,7 +4938,12 @@
     if (!window.Capacitor) return;
     if (!window.fb || !window.fb.db) { setTimeout(checkForUpdate, 1500); return; }
     lastCheckAt = Date.now();
-    var currentBuild = Math.max(parseInt(window.NESH_BUILD_NUMBER, 10) || 0, nativeBuild || 0);
+    // The installed APK's own build number is the truth. The number baked into the HTML is NOT: the OTA
+    // publish workflows bake the LATEST partnerBuild from Firebase into every bundle, so a phone still on an
+    // OLD APK that receives the OTA bundle would think it is already up to date and never show the banner.
+    // The baked number is only a fallback when the native number cannot be read.
+    var bakedBuild = parseInt(window.NESH_BUILD_NUMBER, 10) || 0;
+    var currentBuild = nativeBuild > 0 ? nativeBuild : bakedBuild;
     var db = window.fb.db, ref = window.fb.ref, get = window.fb.get;
     get(ref(db, 'appConfig/latestVersion')).then(function (snap) {
       var v = snap.val();
@@ -4883,6 +4951,8 @@
       // Only this app's own build counter can trigger its update prompt.
       // Missing app-specific data means no update for this app.
       var relevantBuild = parseInt(v[BUILD_FIELD], 10);
+      diagText = 'installed ' + currentBuild + ' → new ' + (Number.isFinite(relevantBuild) ? relevantBuild : '?');
+      try { console.log('[NESH update] ' + diagText + ' (baked ' + (parseInt(window.NESH_BUILD_NUMBER, 10) || 0) + ', native ' + (nativeBuild || 0) + ', allow ' + v[ALLOW_FIELD] + ')'); } catch (e) {}
       if (!Number.isFinite(relevantBuild) || relevantBuild <= currentBuild) return;
       // Forced if this app always forces, or if any build newer than the one
       // installed here was pushed with the force flag (so skipping a forced
@@ -8402,14 +8472,7 @@ async function importPhotosForShop(files, targetRestId, statusEl, btn, menuItems
       );
       const csvContent = csvRows.map(r => r.join(",")).join("\n");
       const csvBlob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-      const dlUrl = URL.createObjectURL(csvBlob);
-      const a = document.createElement('a');
-      a.href = dlUrl;
-      a.download = "photo-links.csv";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(dlUrl);
+      neshSaveBlob(csvBlob, "photo-links.csv").catch(function () {});
     }
 
     statusEl.style.color = failed > 0 ? "var(--chili)" : "#2C4A37";
@@ -11064,13 +11127,20 @@ function opLoadVisitors(dayKey) {
 /* ---- Scheduled & Auto Notifications (Oracle server /operator/notify/*) ----
    Auth: same operator token as the menu (neshOpToken), sent as  Authorization: Bearer <token>. */
 const OP_NS_DAYN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// Weekly plan order: Day 1 = Monday ... Day 6 = Saturday, Day 7 = Sunday (server value 0)
+const OP_NS_DAYFULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function opNsDayNo(d) { d = Number(d); return d === 0 ? 7 : d; }
+function opNsDayLabel(d) { d = Number(d); return 'Day ' + opNsDayNo(d) + ' · ' + (OP_NS_DAYN[d] || d); }
+function opNsDaysSorted(str) { return String(str || '').split(',').filter(x => x !== '').sort((a, b) => opNsDayNo(a) - opNsDayNo(b)); }
+function opNsCheckedDays() { return Array.from(document.querySelectorAll('.op-ns-day:checked')).map(c => c.value); }
 const OP_NS_KINDN = { usual: 'Usual-time', reengage: 'Re-engage', broadcast: 'Timed' };
 let opNsSched = [], opNsTpl = [], opNsEditId = null;
 let opNsQueue = [];
+let opNsReplaceIds = null;   // old weekly-plan rows to delete after a successful Save of an Excel import
 function opNsQueueRender() {
   const box = opNsEl('op-ns-queue'); if (!box) return;
   box.innerHTML = opNsQueue.map((q, i) => '<div style="border:1px solid #b7d3be;background:#f0fdf4;padding:8px;margin-bottom:6px;border-radius:6px;">'
-    + '<b style="color:#15803d;">⏰ ' + escapeHtml(q.send_time) + ' · ' + escapeHtml(q.title) + '</b>' + opNsThumb(q.image_url)
+    + '<b style="color:#15803d;">⏰ ' + escapeHtml(q.send_time) + ' · ' + escapeHtml(q.title) + '</b>' + (q.days ? '<div class="op-note" style="margin:2px 0;">📅 ' + opNsDaysSorted(q.days).map(opNsDayLabel).join(', ') + '</div>' : '') + opNsThumb(q.image_url) + (q._photo && !q.image_url ? '<div class="op-note" style="margin:2px 0;color:#b45309;">🖼️ waiting for photo: ' + escapeHtml(q._photoLabel || q._photo) + '</div>' : '')
     + '<div style="font-size:.85rem;color:#1f2937;margin:4px 0;">' + escapeHtml(q.body) + '</div>'
     + '<a href="#" onclick="opNsQueueDel(' + i + ');return false;" style="color:#b91c1c;font-size:.85rem;">✕ Remove</a></div>').join('');
 }
@@ -11079,8 +11149,16 @@ function opNsQueueAdd() {
   const title = opNsEl('op-ns-title').value.trim(), body = opNsEl('op-ns-body').value.trim(), time = opNsEl('op-ns-time').value;
   if (!title || !body) return opNsStatus('Enter a title and a message.', false);
   if (!time) return opNsStatus('Pick the time.', false);
-  opNsQueue.push({ title, body, image_url: opNsEl('op-ns-image').value.trim(), send_time: time });
-  opNsQueue.sort((a, b) => a.send_time < b.send_time ? -1 : 1);
+  const it = { title, body, image_url: opNsEl('op-ns-image').value.trim(), send_time: time };
+  if (opNsEl('op-ns-repeat').value === 'days') {
+    const ds = opNsCheckedDays();
+    if (!ds.length) return opNsStatus('Tick the day(s) (Day 1 – Day 7) for this message.', false);
+    it.days = opNsDaysSorted(ds.join(',')).join(',');
+    document.querySelectorAll('.op-ns-day').forEach(c => { c.checked = false; });
+  }
+  opNsQueue.push(it);
+  const ord = q => q.days ? opNsDayNo(opNsDaysSorted(q.days)[0]) : 0;
+  opNsQueue.sort((a, b) => (ord(a) - ord(b)) || (a.send_time < b.send_time ? -1 : 1));
   ['op-ns-title', 'op-ns-body', 'op-ns-image', 'op-ns-time'].forEach(id => { opNsEl(id).value = ''; });
   opNsPrev('op-ns-image', 'op-ns-image-prev'); opNsEl('op-ns-image-st').textContent = '';
   opNsQueueRender(); opNsStatus('Added. Add the next message, or press Save.');
@@ -11118,6 +11196,186 @@ function opNsShrink(file) {
       img.src = u;
     } catch (e) { res(file); }
   });
+}
+async function opNsSaveXlsx(wb, filename) { return neshSaveXlsx(wb, filename); }
+/* ---- Excel import for the weekly plan (Day / Time / Title / Body / Image) ---- */
+function opNsXlDays(v) {
+  const t = String(v == null ? '' : v).trim().toLowerCase(); if (!t) return '';
+  if (/^(all|daily|everyday|every day)$/.test(t)) return '1,2,3,4,5,6,0';
+  const names = { mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 0 };
+  const out = [];
+  t.split(/[,;&\/\s]+/).forEach(part => {
+    if (!part || part === 'day') return;
+    const rng = part.match(/^(\d)-(\d)$/);
+    if (rng) { for (let n = +rng[1]; n <= +rng[2]; n++) if (n >= 1 && n <= 7) out.push(n === 7 ? '0' : String(n)); return; }
+    const num = part.replace(/^day/, '');
+    if (/^[1-7]$/.test(num)) { out.push(num === '7' ? '0' : num); return; }
+    const k = part.slice(0, 3); if (k in names) out.push(String(names[k]));
+  });
+  return Array.from(new Set(out)).join(',');
+}
+function opNsXlTime(v) {
+  if (v == null || v === '') return '';
+  if (v instanceof Date) return String(v.getHours()).padStart(2, '0') + ':' + String(v.getMinutes()).padStart(2, '0');
+  if (typeof v === 'number' && v >= 0 && v < 1) { const m = Math.round(v * 1440); return String(Math.floor(m / 60) % 24).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
+  const m = String(v).trim().toLowerCase().match(/^(\d{1,2})(?:[:.](\d{2}))?(?::\d{2})?\s*(am|pm)?$/);
+  if (!m) return '';
+  let h = +m[1]; const mi = +(m[2] || 0);
+  if (m[3] === 'pm' && h < 12) h += 12; if (m[3] === 'am' && h === 12) h = 0;
+  if (h > 23 || mi > 59) return '';
+  return String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0');
+}
+async function opNsImportXlsx(e) {
+  const file = e.target.files && e.target.files[0]; if (!file) return;
+  try {
+    if (typeof XLSX === 'undefined') throw new Error('Excel library not loaded — check internet');
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: true });
+    if (!rows.length) throw new Error('The file is empty');
+    const pick = (r, keys) => { for (const k of Object.keys(r)) { if (keys.includes(String(k).trim().toLowerCase())) return r[k]; } return ''; };
+    let added = 0; const bad = []; const fresh = [];
+    rows.forEach((r, i) => {
+      const title = String(pick(r, ['title', 'heading', 'ടൈറ്റിൽ'])).trim();
+      const body = String(pick(r, ['body', 'message', 'text', 'ബോഡി'])).trim();
+      const img = String(pick(r, ['image', 'photo', 'image url', 'image_url', 'photo link'])).trim();
+      const days = opNsXlDays(pick(r, ['day', 'days']));
+      const time = opNsXlTime(pick(r, ['time', 'send time', 'send_time']));
+      if (!title && !body) return;                       // blank row
+      if (!title || !body) { bad.push('row ' + (i + 2) + ': title/body missing'); return; }
+      if (!days) { bad.push('row ' + (i + 2) + ': day not understood'); return; }
+      if (!time) { bad.push('row ' + (i + 2) + ': time not understood'); return; }
+      const isName = img && !/^https?:\/\//i.test(img);
+      fresh.push({ title, body, image_url: /^https:\/\//i.test(img) ? img : '', _photo: isName ? opNsPhotoKey(img) : '', _photoLabel: isName ? img : '', send_time: time, days: opNsDaysSorted(days).join(',') });
+      added++;
+    });
+    if (!added) throw new Error('No valid rows found' + (bad.length ? ' (' + bad.slice(0, 3).join('; ') + ')' : ''));
+    const oldIds = opNsSched.filter(x => !x.once_date && x.days && x.days !== 'daily').map(x => opNsDigits(x.id));
+    if (oldIds.length && !confirm('Replace the ' + oldIds.length + ' existing weekly-plan message' + (oldIds.length > 1 ? 's' : '') + ' with the ' + added + ' from this file?\n\nThe old ones are deleted only when you press Save.')) return;
+    opNsReplaceIds = oldIds.length ? oldIds : null;
+    const ord = q => q.days ? opNsDayNo(opNsDaysSorted(q.days)[0]) : 0;
+    opNsQueue = fresh;
+    opNsQueue.sort((a, b) => (ord(a) - ord(b)) || (a.send_time < b.send_time ? -1 : 1));
+    opNsQueueRender();
+    opNsStatus('Imported ' + added + ' message' + (added === 1 ? '' : 's') + (bad.length ? ' · skipped ' + bad.length + ' (' + bad.slice(0, 3).join('; ') + (bad.length > 3 ? '…' : '') + ')' : '') + '. ' + (opNsReplaceIds ? 'Old weekly messages will be replaced when you press Save.' : 'Check the list, then press Save.') + (fresh.some(q => q._photo) ? ' ' + fresh.filter(q => q._photo).length + ' message(s) need a photo — tap "Import photos".' : ''), bad.length ? false : undefined);
+  } catch (err) { opNsStatus('Import failed: ' + err.message, false); }
+  finally { e.target.value = ''; }
+}
+async function opNsXlTemplate() {
+  if (typeof XLSX === 'undefined') return opNsStatus('Excel library not loaded — check internet', false);
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Day', 'Time', 'Title', 'Body', 'Image'],
+    [1, '09:00', 'Good morning! ☀️', 'Monday special breakfast offer', ''],
+    [2, '12:30', 'Lunch time 🍛', 'Tuesday lunch deals are live', ''],
+    ['3,4', '19:00', 'Dinner 😋', 'Order dinner now', '']
+  ]);
+  ws['!cols'] = [{ wch: 8 }, { wch: 8 }, { wch: 28 }, { wch: 44 }, { wch: 36 }];
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Notifications');
+  try { const r = await opNsSaveXlsx(wb, 'weekly_notifications_sample.xlsx'); if (r !== 'cancelled') opNsStatus(r === 'downloaded' ? 'Sample file downloaded ✓' : 'Sample file ready ✓'); }
+  catch (err) { if (!/cancel|abort|dismiss/i.test(String(err && err.message))) opNsStatus('Could not save: ' + err.message, false); }
+}
+function opNsExportRows(imgOf) {
+  const zn = s => (!s.zones || String(s.zones).toLowerCase() === 'all') ? 'All' : String(s.zones).split(',').map(z => opNsZoneName(z)).join(', ');
+  const rows = [];
+  const add = (day, s) => rows.push([day, s.send_time || '', s.title || '', s.body || '', imgOf(s), zn(s), s.important ? 'Yes' : '', s.enabled ? 'Yes' : 'No']);
+  opNsSched.slice().sort((a, b) => String(a.send_time || '') < String(b.send_time || '') ? -1 : 1).forEach(s => {
+    if (s.once_date) add('once ' + s.once_date, s);                // one-date rows: not re-importable (import skips them)
+    else if (!s.days || s.days === 'daily') add('daily', s);
+    else add(opNsDaysSorted(s.days).map(opNsDayNo).join(','), s);
+  });
+  const dayKey = r => { const f = String(r[0]); return /^\d/.test(f) ? +f[0] : (f === 'daily' ? 0 : 9); };
+  return rows.sort((a, b) => (dayKey(a) - dayKey(b)) || (a[1] < b[1] ? -1 : 1));
+}
+function opNsExportWb(body) {
+  const ws = XLSX.utils.aoa_to_sheet([['Day', 'Time', 'Title', 'Body', 'Image', 'Customers', 'Important', 'On']].concat(body));
+  ws['!cols'] = [{ wch: 14 }, { wch: 8 }, { wch: 28 }, { wch: 44 }, { wch: 36 }, { wch: 16 }, { wch: 10 }, { wch: 6 }];
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Notifications');
+  return wb;
+}
+async function opNsExportXlsx() {
+  if (typeof XLSX === 'undefined') return opNsStatus('Excel library not loaded — check internet', false);
+  if (!opNsSched.length) return opNsStatus('Nothing to export — no timed notifications yet.', false);
+  const body = opNsExportRows(s => s.image_url || '');
+  try {
+    const r = await neshSaveXlsx(opNsExportWb(body), 'timed_notifications_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+    if (r !== 'cancelled') opNsStatus('Exported ' + body.length + ' message' + (body.length === 1 ? '' : 's') + ' ✓');
+  } catch (err) { opNsStatus('Export failed: ' + err.message, false); }
+}
+
+/* ---- Photos for the weekly plan: export (zip of photos + Excel) and import (match by file name) ---- */
+function opNsPhotoKey(v) { return String(v || '').trim().split(/[\\/]/).pop().toLowerCase().replace(/\.(jpe?g|png|webp|gif)$/i, ''); }
+async function opNsExportPhotos() {
+  if (typeof XLSX === 'undefined' || typeof JSZip === 'undefined') return opNsStatus('Excel / zip library not loaded — check internet', false);
+  const withImg = opNsSched.filter(s => s.image_url);
+  if (!withImg.length) return opNsStatus('No timed notification has a photo to export.', false);
+  const btn = opNsEl('op-ns-expphoto-btn'); if (btn) btn.disabled = true;
+  try {
+    const zip = new JSZip(), byUrl = {}, used = {};
+    const urls = Array.from(new Set(withImg.map(s => s.image_url)));
+    let i = 0, failed = 0;
+    for (const s of withImg) {
+      if (byUrl[s.image_url] !== undefined) continue;
+      opNsStatus('Downloading photo ' + (++i) + '/' + urls.length + '…');
+      try {
+        const res = await fetch(s.image_url); if (!res.ok) throw new Error('fetch failed');
+        const blob = await res.blob();
+        let ext = (blob.type && blob.type.split('/')[1]) || '';
+        if (!ext || ext.length > 5 || ext.includes('+')) { const m = s.image_url.match(/\.([a-zA-Z0-9]{2,4})(?:\?|$)/); ext = m ? m[1] : 'jpg'; }
+        if (ext === 'jpeg') ext = 'jpg';
+        const dayPart = s.once_date ? 'once-' + s.once_date : (!s.days || s.days === 'daily' ? 'daily' : 'day' + opNsDaysSorted(s.days).map(opNsDayNo).join('-'));
+        const slug = String(s.title || 'photo').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 30) || 'photo';
+        let base = dayPart + '_' + String(s.send_time || '').replace(':', '') + '_' + slug;
+        if (used[base] != null) { used[base]++; base += '-' + used[base]; } else used[base] = 1;
+        zip.file(base + '.' + ext, blob);
+        byUrl[s.image_url] = base + '.' + ext;
+      } catch (e) { byUrl[s.image_url] = null; failed++; }
+    }
+    if (Object.values(byUrl).every(v => !v)) return opNsStatus('Could not download any photo — check your connection.', false);
+    const body = opNsExportRows(s => byUrl[s.image_url] || s.image_url || '');
+    zip.file('notifications.xlsx', XLSX.write(opNsExportWb(body), { bookType: 'xlsx', type: 'array' }));
+    opNsStatus('Building zip…');
+    const zipBlob = await zip.generateAsync({ type: 'blob' });
+    const r = await neshSaveBlob(zipBlob, 'notification_photos_' + new Date().toISOString().slice(0, 10) + '.zip');
+    if (r !== 'cancelled') opNsStatus('Exported ' + (urls.length - failed) + ' photo' + (urls.length - failed === 1 ? '' : 's') + ' + Excel ✓' + (failed ? ' (' + failed + ' failed)' : ''));
+  } catch (err) { opNsStatus('Photo export failed: ' + err.message, false); }
+  finally { if (btn) btn.disabled = false; }
+}
+async function opNsExpandImages(files) {
+  const out = [], isImg = n => /\.(jpe?g|png|webp|gif)$/i.test(n);
+  const mime = n => /\.png$/i.test(n) ? 'image/png' : /\.webp$/i.test(n) ? 'image/webp' : /\.gif$/i.test(n) ? 'image/gif' : 'image/jpeg';
+  for (const f of files) {
+    if (/\.zip$/i.test(f.name) || /zip/i.test(f.type || '')) {
+      if (typeof JSZip === 'undefined') throw new Error('Zip library not loaded — check internet');
+      const z = await JSZip.loadAsync(f);
+      for (const e of Object.values(z.files)) {
+        if (e.dir || /__MACOSX/.test(e.name) || !isImg(e.name)) continue;
+        const nm = e.name.split('/').pop();
+        out.push(new File([await e.async('blob')], nm, { type: mime(nm) }));
+      }
+    } else if ((f.type || '').indexOf('image/') === 0 || isImg(f.name)) out.push(f);
+  }
+  return out;
+}
+async function opNsImportPhotos(e) {
+  const picked = Array.from((e.target.files) || []); e.target.value = '';
+  if (!picked.length) return;
+  try {
+    if (!opNsQueue.length) throw new Error('Import the Excel first — photos are matched to its rows by file name.');
+    if (!opNsQueue.some(q => q._photo && !q.image_url)) throw new Error('No row in the list is waiting for a photo (put the photo file name in the Excel "Image" column).');
+    const imgs = await opNsExpandImages(picked);
+    if (!imgs.length) throw new Error('No photos found in the selected files.');
+    let matched = 0, i = 0; const unmatched = [];
+    for (const f of imgs) {
+      const key = opNsPhotoKey(f.name);
+      const targets = opNsQueue.filter(q => q._photo === key && !q.image_url);
+      if (!targets.length) { unmatched.push(f.name); continue; }
+      opNsStatus('Uploading photo ' + (++i) + '…');
+      const url = await uploadPhotoToCloudinary(await opNsShrink(f));
+      targets.forEach(q => { q.image_url = url; });
+      matched++; opNsQueueRender();
+    }
+    const left = opNsQueue.filter(q => q._photo && !q.image_url).length;
+    opNsStatus('Photos: ' + matched + ' uploaded' + (unmatched.length ? ' · no row for: ' + unmatched.slice(0, 3).join(', ') + (unmatched.length > 3 ? '…' : '') : '') + (left ? ' · ' + left + ' message(s) still need a photo' : ' · all matched ✓') + '. Press Save when ready.', left || unmatched.length ? false : undefined);
+  } catch (err) { opNsStatus(err.message, false); }
 }
 async function opNsUploadImg(e, inputId, statusId, prevId) {
   const file = e.target.files && e.target.files[0]; if (!file) return;
@@ -11168,7 +11426,7 @@ function opNsRepeatChanged() {
   opNsEl('op-ns-date-wrap').style.display = v === 'once' ? 'block' : 'none';
 }
 function opNsFormReset() {
-  opNsEditId = null; opNsQueue = []; opNsQueueRender();
+  opNsEditId = null; opNsQueue = []; opNsReplaceIds = null; opNsQueueRender();
   ['op-ns-title', 'op-ns-body', 'op-ns-image', 'op-ns-time', 'op-ns-date'].forEach(id => { opNsEl(id).value = ''; });
   opNsEl('op-ns-repeat').value = 'daily';
   document.querySelectorAll('.op-ns-day').forEach(c => { c.checked = false; });
@@ -11205,21 +11463,36 @@ function opNsRenderTpl() {
       + '<button type="button" class="op-btn" onclick="opNsDelTpl(\'' + id + '\')">🗑 Delete</button></div>';
   }).join('');
 }
+function opNsSchedCard(s) {
+  const id = opNsDigits(s.id);
+  const when = s.once_date ? ('only on ' + escapeHtml(s.once_date)) : (!s.days || s.days === 'daily' ? 'every day' : opNsDaysSorted(s.days).map(opNsDayLabel).join(', '));
+  const zn = (!s.zones || String(s.zones).toLowerCase() === 'all') ? 'All customers' : String(s.zones).split(',').map(z => escapeHtml(opNsZoneName(z))).join(', ');
+  return '<div style="border:1px solid #b7d3be;background:#fff;padding:10px;margin-bottom:8px;border-radius:6px;opacity:' + (s.enabled ? 1 : .55) + ';">'
+    + '<b style="color:#15803d;">' + escapeHtml(s.title) + '</b>' + (s.important ? ' <span style="color:#b91c1c;font-size:.75rem;">❗ important</span>' : '') + opNsThumb(s.image_url)
+    + '<div style="font-size:.85rem;color:#1f2937;margin:4px 0;">' + escapeHtml(s.body) + '</div>'
+    + '<div class="op-note" style="margin:0 0 8px;">⏰ ' + escapeHtml(s.send_time) + ' IST · ' + when + ' · 📍 ' + zn + (s.image_url ? ' · 🖼️' : '') + (s.last_sent_date ? ' · last sent ' + escapeHtml(s.last_sent_date) : '') + (s.enabled ? '' : ' · OFF') + '</div>'
+    + '<button type="button" class="op-btn" onclick="opNsEdit(\'' + id + '\')">✏️ Edit</button>'
+    + '<button type="button" class="op-btn" onclick="opNsToggle(\'' + id + '\')">' + (s.enabled ? 'Turn off' : 'Turn on') + '</button>'
+    + '<button type="button" class="op-btn" onclick="opNsDelSched(\'' + id + '\')">🗑 Delete</button></div>';
+}
 function opNsRenderSched() {
   const box = opNsEl('op-ns-sched-list');
   if (!opNsSched.length) { box.innerHTML = '<p class="op-note">No timed notifications yet.</p>'; return; }
-  box.innerHTML = opNsSched.map(s => {
-    const id = opNsDigits(s.id);
-    const when = s.once_date ? ('only on ' + escapeHtml(s.once_date)) : (!s.days || s.days === 'daily' ? 'every day' : String(s.days).split(',').map(d => OP_NS_DAYN[Number(d)] || d).join(', '));
-    const zn = (!s.zones || String(s.zones).toLowerCase() === 'all') ? 'All customers' : String(s.zones).split(',').map(z => escapeHtml(opNsZoneName(z))).join(', ');
-    return '<div style="border:1px solid #b7d3be;background:#fff;padding:10px;margin-bottom:8px;border-radius:6px;opacity:' + (s.enabled ? 1 : .55) + ';">'
-      + '<b style="color:#15803d;">' + escapeHtml(s.title) + '</b>' + (s.important ? ' <span style="color:#b91c1c;font-size:.75rem;">❗ important</span>' : '') + opNsThumb(s.image_url)
-      + '<div style="font-size:.85rem;color:#1f2937;margin:4px 0;">' + escapeHtml(s.body) + '</div>'
-      + '<div class="op-note" style="margin:0 0 8px;">⏰ ' + escapeHtml(s.send_time) + ' IST · ' + when + ' · 📍 ' + zn + (s.image_url ? ' · 🖼️' : '') + (s.last_sent_date ? ' · last sent ' + escapeHtml(s.last_sent_date) : '') + (s.enabled ? '' : ' · OFF') + '</div>'
-      + '<button type="button" class="op-btn" onclick="opNsEdit(\'' + id + '\')">✏️ Edit</button>'
-      + '<button type="button" class="op-btn" onclick="opNsToggle(\'' + id + '\')">' + (s.enabled ? 'Turn off' : 'Turn on') + '</button>'
-      + '<button type="button" class="op-btn" onclick="opNsDelSched(\'' + id + '\')">🗑 Delete</button></div>';
-  }).join('');
+  const byTime = (a, b) => String(a.send_time || '') < String(b.send_time || '') ? -1 : 1;
+  const hd = t => '<p class="op-note" style="font-weight:700;color:#15803d;margin:14px 0 6px;">' + t + '</p>';
+  const daily = [], once = [], wk = {};
+  opNsSched.forEach(s => {
+    if (s.once_date) once.push(s);
+    else if (!s.days || s.days === 'daily') daily.push(s);
+    else opNsDaysSorted(s.days).forEach(d => { (wk[d] = wk[d] || []).push(s); });
+  });
+  let h = '';
+  if (daily.length) h += hd('🔁 Every day') + daily.sort(byTime).map(opNsSchedCard).join('');
+  [1, 2, 3, 4, 5, 6, 0].forEach(d => {                       // Day 1 Monday ... Day 7 Sunday
+    if (wk[d] && wk[d].length) h += hd('📅 Day ' + opNsDayNo(d) + ' · ' + OP_NS_DAYFULL[d]) + wk[d].sort(byTime).map(opNsSchedCard).join('');
+  });
+  if (once.length) h += hd('🗓️ One date only') + once.sort((a, b) => String(a.once_date) < String(b.once_date) ? -1 : 1).map(opNsSchedCard).join('');
+  box.innerHTML = h;
 }
 async function opNsLoad() {
   opNsRenderZones(opNsCurZones());
@@ -11264,6 +11537,8 @@ async function opNsDelTpl(id) {
 }
 async function opNsSaveSched() {
   const items = opNsQueue.slice();
+  const noPhoto = items.filter(x => x._photo && !x.image_url).length;
+  if (noPhoto && !confirm(noPhoto + ' message(s) still have no photo (photo file not imported). Save without photo?')) return;
   const t0 = opNsEl('op-ns-title').value.trim(), b0 = opNsEl('op-ns-body').value.trim(), tm0 = opNsEl('op-ns-time').value;
   if (t0 || b0 || tm0 || !items.length) {            // a message still in the form is saved too
     if (!t0 || !b0) return opNsStatus('Enter a title and a message.', false);
@@ -11279,21 +11554,28 @@ async function opNsSaveSched() {
   } else {
     p.once_date = '';
     if (rep === 'days') {
-      const ds = Array.from(document.querySelectorAll('.op-ns-day:checked')).map(c => c.value);
-      if (!ds.length) return opNsStatus('Pick at least one weekday.', false);
-      p.days = ds.join(',');
+      const ds = opNsCheckedDays();
+      // every message needs its own day(s): queued ones carry theirs, the one still in the form uses the ticked days
+      const missing = items.some(x => !x.days) && !ds.length;
+      if (missing) return opNsStatus('Tick the day(s) (Day 1 – Day 7) for this message.', false);
+      items.forEach(x => { if (!x.days) x.days = opNsDaysSorted(ds.join(',')).join(','); });
     } else p.days = 'daily';
   }
   // One server row per message: each row is claimed once per day, so each time sends exactly ONE push.
   let done = 0;
   try {
     for (let i = 0; i < items.length; i++) {
-      const q = Object.assign({}, p, items[i]);
+      const q = Object.assign({}, p, items[i]); delete q._photo; delete q._photoLabel;
       if (i === 0 && opNsEditId) await opNsApi('PUT', '/schedules/' + opNsEditId, q);
       else await opNsApi('POST', '/schedules', Object.assign({ enabled: true }, q));
       done++;
     }
-    opNsEditId = null; opNsFormReset(); await opNsLoad(); opNsStatus('Saved ✓ (' + done + ' message' + (done > 1 ? 's' : '') + ')');
+    let removed = 0;
+    if (opNsReplaceIds && rep === 'days') {               // Excel import = replace: delete the old weekly-plan rows now the new ones are saved
+      for (const oid of opNsReplaceIds) { try { await opNsApi('DELETE', '/schedules/' + oid); removed++; } catch (e) { /* already gone */ } }
+    }
+    opNsReplaceIds = null;
+    opNsEditId = null; opNsFormReset(); await opNsLoad(); opNsStatus('Saved ✓ (' + done + ' message' + (done > 1 ? 's' : '') + (removed ? ', replaced ' + removed + ' old' : '') + ')');
   } catch (e) { opNsStatus('Saved ' + done + ' of ' + items.length + ', then: ' + e.message, false); }
 }
 function opNsEdit(id) {
@@ -12366,12 +12648,8 @@ function opPdDownloadCurrent() {
   get(ref(db, 'pravasi')).then(snap => {
     const c = snap.val() || {}, out = {};
     OP_PD_TEXT_KEYS.concat(OP_PD_STYLE_KEYS).forEach(k => { if (c[k] !== undefined) out[k] = c[k]; });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }));
-    a.download = 'pravasi-design.json';
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-    status.textContent = 'Downloaded the current design.';
+    return neshSaveBlob(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }), 'pravasi-design.json')
+      .then(r => { status.textContent = r === 'cancelled' ? '' : (r === 'downloaded' ? 'Downloaded the current design.' : 'Design file ready ✓'); });
   }).catch(err => { status.textContent = 'Error: ' + err.message; });
 }
 
@@ -14920,14 +15198,7 @@ async function opSecBulkPhotoUpload(e) {
       );
       const csvContent = csvRows.map(r => r.join(",")).join("\n");
       const csvBlob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-      const dlUrl = URL.createObjectURL(csvBlob);
-      const a = document.createElement('a');
-      a.href = dlUrl;
-      a.download = "photo-links.csv";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(dlUrl);
+      neshSaveBlob(csvBlob, "photo-links.csv").catch(function () {});
     }
 
     let msg = `Done — ${uploaded} uploaded`;
@@ -19910,9 +20181,14 @@ function opExportStock() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Stock');
     const safeName = String((p && p.restaurantName) || opCurrentPartnerId).replace(/[^a-z0-9]+/gi, '-');
-    XLSX.writeFile(wb, safeName + '-stock.xlsx');
-    status.style.color = '#2C4A37';
-    status.textContent = `Exported ${rows.length} item${rows.length === 1 ? '' : 's'}.`;
+    neshSaveXlsx(wb, safeName + '-stock.xlsx').then(r => {
+      if (r === 'cancelled') { status.textContent = ''; return; }
+      status.style.color = '#2C4A37';
+      status.textContent = `Exported ${rows.length} item${rows.length === 1 ? '' : 's'}.`;
+    }).catch(err => {
+      status.style.color = 'var(--chili)';
+      status.textContent = 'Export failed: ' + (err && err.message ? err.message : 'try again.');
+    });
   } catch (err) {
     status.style.color = 'var(--chili)';
     status.textContent = 'Export failed: ' + (err && err.message ? err.message : 'try again.');
@@ -19984,14 +20260,8 @@ async function opExportPhotos() {
     status.textContent = 'Building zip…';
     const zipBlob = await zip.generateAsync({ type: 'blob' });
     const safeName = String((p && p.restaurantName) || opCurrentPartnerId).replace(/[^a-z0-9]+/gi, '-');
-    const dlUrl = URL.createObjectURL(zipBlob);
-    const a = document.createElement('a');
-    a.href = dlUrl;
-    a.download = safeName + '-photos.zip';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(dlUrl);
+    const saved = await neshSaveBlob(zipBlob, safeName + '-photos.zip');
+    if (saved === 'cancelled') { status.textContent = ''; return; }
     status.style.color = '#2C4A37';
     status.textContent = `Done — ${done} photo${done === 1 ? '' : 's'} exported` + (failed > 0 ? `, ${failed} failed` : '') + '.';
   } catch (err) {
