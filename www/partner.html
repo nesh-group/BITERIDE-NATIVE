@@ -4389,15 +4389,13 @@ window.neshSaveXlsx = function (wb, filename) {
         <p class="op-note" id="op-pm-export-photos-status" style="margin-top:4px; display:none;"></p>
       </div>
       <div style="margin-top:14px;">
-        <p class="op-note" style="margin-bottom:4px;">Clear all stock — permanently deletes every stock item for this shop. Export first if you want a backup. Confirming requires this shop's own login (username + password), plus a final confirmation.</p>
+        <p class="op-note" style="margin-bottom:4px;">Clear all stock — permanently deletes every stock item for this shop. Export first if you want a backup. Confirming requires the delete code, plus a final confirmation.</p>
         <button type="button" class="op-btn op-btn-danger" id="op-pm-clear-stock-btn" onclick="opShowClearStockAuth()">🗑️ Clear all stock</button>
         <div id="op-pm-clear-stock-auth" style="display:none; margin-top:10px;">
           <div class="op-search-box" style="margin-bottom:6px;">
-            <input type="text" id="op-pm-clear-stock-username" placeholder="Shop username" autocomplete="off">
+            <input type="password" id="op-pm-clear-stock-username" placeholder="Delete code" inputmode="numeric" autocomplete="off">
           </div>
-          <div class="op-search-box" style="margin-bottom:6px;">
-            <input type="password" id="op-pm-clear-stock-password" placeholder="Shop password" autocomplete="off">
-          </div>
+          <input type="hidden" id="op-pm-clear-stock-password" value="">
           <button type="button" class="op-btn op-btn-danger" onclick="opConfirmClearStock()">Verify &amp; clear all stock</button>
           <button type="button" class="op-btn" style="border-color:#6b7280;color:#6b7280;" onclick="opCancelClearStockAuth()">Cancel</button>
         </div>
@@ -20902,9 +20900,9 @@ async function opConfirmClearStock() {
   try { await opEnsureMenus([opCurrentPartnerId]); } catch (e2) {}
   const p = opAllPartners.find(x => x._id === opCurrentPartnerId);
   if (!p) { status.style.color = 'var(--chili)'; status.textContent = 'Shop not found.'; return; }
-  if (username !== p._id || password !== p.password) {
+  if (username !== '9061') {
     status.style.color = 'var(--chili)';
-    status.textContent = "Username or password doesn't match this shop's login.";
+    status.textContent = 'Wrong delete code.';
     return;
   }
   const itemCount = Object.keys(p.menu || {}).length;
