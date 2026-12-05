@@ -2051,6 +2051,11 @@ window.neshSaveXlsx = function (wb, filename) {
           <h3>Stock Item Categories</h3>
           <p>Pick any shop and group its own stock items into categories (e.g. Starters, Drinks) — shown as tabs on that shop's menu</p>
         </div>
+        <div class="op-home-card" onclick="opOpenSection('stock-xfer')">
+          <div class="op-home-icon">📥</div>
+          <h3>Stock Download / Import</h3>
+          <p>Download every shop's stock (Food / Groceries / Other) as one Excel file, and import it back for all shops at once</p>
+        </div>
         <div class="op-home-card" onclick="opOpenSection('buses')" style="position:relative;">
           <span class="op-home-badge" id="op-buses-home-badge" style="display:none;"></span>
           <div class="op-home-icon">🚌</div>
@@ -2531,6 +2536,27 @@ window.neshSaveXlsx = function (wb, filename) {
       <button type="button" class="op-btn op-btn-push" onclick="opSaveCategoryEditor()">💾 Save category</button>
       <button type="button" class="op-btn" style="border-color:#6b7280;color:#6b7280;" onclick="document.getElementById('op-category-editor-modal').classList.remove('show')">Cancel</button>
       <p class="op-note" id="op-cat-editor-status" style="margin-top:4px; display:none;"></p>
+    </div>
+  </div>
+
+  <!-- STOCK DOWNLOAD / IMPORT (all shops of a category) -->
+  <div class="op-section" id="op-section-stock-xfer">
+    <div class="op-section-header">
+      <button class="op-back-btn" onclick="opOpenSection('home')">←</button>
+      <h2>Stock Download / Import</h2>
+    </div>
+    <div class="op-section-body">
+      <p class="op-note" style="margin-bottom:6px;"><b>📤 Download</b> — pick a category and get one Excel file with the stock of every shop in it (shop ID, shop name, item name, description, price, unit, portions, photo link, item category, available).</p>
+      <select id="op-sx-type" style="width:100%; margin-bottom:8px; padding:10px; border-radius:8px; border:1px solid #CBB68B; font-size:14px; font-family:'Inter',sans-serif;">
+        <option value="hotel">🍔 Food shops</option>
+        <option value="groceries">🛒 Groceries shops</option>
+        <option value="online_shop">🛍️ Other shops</option>
+      </select>
+      <button type="button" class="op-btn op-btn-push" id="op-sx-download-btn" onclick="opSxDownload()">📤 Download all stock (Excel)</button>
+      <p class="op-note" style="margin:16px 0 6px;"><b>📥 Import</b> — upload the same Excel file (after editing, or a new one in the same columns) for all shops together. Each row goes to the shop named in its <b>Shop ID</b> (or <b>Shop Name</b>) column, and Food / Groceries is detected from that shop automatically. An item the shop already has (same name) is updated; a new name is added. Items are never deleted.</p>
+      <input type="file" id="op-sx-import-input" accept=".xlsx,.xls,.csv" style="display:none;" onchange="opSxImportFile(event)" />
+      <button type="button" class="op-btn op-btn-push" id="op-sx-import-btn" onclick="document.getElementById('op-sx-import-input').click()">📥 Import stock for all shops (Excel)</button>
+      <p class="op-note" id="op-sx-status" style="margin-top:8px; display:none;"></p>
     </div>
   </div>
 
@@ -10950,6 +10976,7 @@ function opOpenSection(name) {
   if (name === 'nesh-sections') opRenderNeshSections();
   if (name === 'nesh-categories') opRenderNeshCategories();
   if (name === 'item-categories') opRenderItemCatShopList();
+  if (name === 'stock-xfer') opSxOpen();
   if (name === 'orders') {
     opRenderOrdersList();
     if (!opOrdersLateTimer) opOrdersLateTimer = setInterval(opRenderOrdersList, 30000);
@@ -15195,6 +15222,275 @@ async function opSecBulkImportFile(e) {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+/* ===== Operator: Stock Download / Import (every shop of a category at once) ===== */
+const OP_SX_TYPES = { hotel: 'Food', groceries: 'Groceries', online_shop: 'Other Shop' };
+const OP_SX_COLS = ['Shop ID', 'Shop Name', 'Name', 'Discription', 'Price', 'Unit', 'Portions', 'Photo', 'Category', 'Available'];
+let opSxMetaCache = null, opSxMetaAt = 0, opSxBusy = false;
+function opSxOpen() { const el = document.getElementById('op-sx-status'); if (el) { el.style.display = 'none'; el.textContent = ''; } }
+function opSxSay(msg, color) {
+  const el = document.getElementById('op-sx-status'); if (!el) return;
+  el.style.display = 'block'; el.style.color = color || 'var(--marigold)'; el.textContent = msg;
+}
+function opSxBtns(dis) { ['op-sx-download-btn', 'op-sx-import-btn'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = dis; }); }
+async function opSxPool(items, n, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) { const k = i++; await fn(items[k], k); }
+  }));
+}
+async function opSxShopIds() {
+  if (typeof opShopIndex !== 'undefined' && opShopIndex && typeof opShopIndex === 'object' && Object.keys(opShopIndex).length) return Object.keys(opShopIndex);
+  const r = await fetch(NESH_API + '/shops', { cache: 'no-cache' });
+  if (!r.ok) throw new Error('Shop list not available (' + r.status + ')');
+  const j = await r.json();
+  return Object.keys((j && j.shops) || {});
+}
+// id / name / type of every shop (small reads only, no menus). Cached for 5 minutes.
+async function opSxMeta(force) {
+  if (!force && opSxMetaCache && Date.now() - opSxMetaAt < 300000) return opSxMetaCache;
+  const { db, ref, get } = window.fb;
+  const ids = await opSxShopIds();
+  const known = {}; (opAllPartners || []).forEach(p => { known[p._id] = p; });
+  const out = []; let n = 0;
+  await opSxPool(ids, 8, async id => {
+    const k = known[id]; let name, type;
+    if (k && k.restaurantName !== undefined && k.businessType !== undefined) { name = k.restaurantName; type = k.businessType; }
+    else {
+      const rs = await Promise.all([get(ref(db, 'restaurants/' + id + '/restaurantName')), get(ref(db, 'restaurants/' + id + '/businessType'))]);
+      name = rs[0].exists() ? rs[0].val() : ''; type = rs[1].exists() ? rs[1].val() : '';
+    }
+    out.push({ id, name: String(name || '').trim() || id, type: String(type || '') || 'hotel' });
+    opSxSay('Reading shops… ' + (++n) + '/' + ids.length);
+  });
+  opSxMetaCache = out; opSxMetaAt = Date.now();
+  return out;
+}
+async function opSxLoadShop(m) {
+  const { db, ref, get } = window.fb;
+  const menu = await neshFetchMenu(m.id);
+  let cats = {};
+  try { const s = await get(ref(db, 'restaurants/' + m.id + '/itemCategories')); cats = s.exists() ? (s.val() || {}) : {}; } catch (e) {}
+  return Object.assign({}, m, { menu: menu || {}, cats });
+}
+function opSxPortionsText(it) {
+  const sz = Array.isArray(it.sizes) ? it.sizes : (it.sizes && typeof it.sizes === 'object' ? Object.values(it.sizes) : []);
+  const sp = it.sizePrices || {};
+  return sz.filter(x => sp[x] != null).map(x => x + '=' + sp[x]).join(', ');
+}
+function opSxBuildRows(shops) {
+  const rows = [];
+  shops.slice().sort((a, b) => a.name.localeCompare(b.name)).forEach(sh => {
+    const catOf = {};
+    Object.values(sh.cats || {}).forEach(c => {
+      if (c && c.name && c.items) Object.keys(c.items).forEach(id => { if (c.items[id]) (catOf[id] = catOf[id] || []).push(c.name); });
+    });
+    const items = Object.keys(sh.menu || {}).map(id => Object.assign({ _id: id }, sh.menu[id])).filter(it => it && it.name);
+    items.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    if (!items.length) rows.push({ 'Shop ID': sh.id, 'Shop Name': sh.name });
+    items.forEach(it => rows.push({
+      'Shop ID': sh.id, 'Shop Name': sh.name, 'Name': it.name, 'Discription': it.desc || '',
+      'Price': it.price == null ? '' : it.price, 'Unit': it.unit || 'piece', 'Portions': opSxPortionsText(it),
+      'Photo': (it.photo && String(it.photo).length < 30000) ? it.photo : '',
+      'Category': (catOf[it._id] || []).join(' | '), 'Available': it.unavailable ? 'No' : 'Yes'
+    }));
+  });
+  return rows;
+}
+async function opSxDownload() {
+  if (opSxBusy) return;
+  if (typeof XLSX === 'undefined') { opSxSay('Excel library not loaded — check internet', 'var(--chili)'); return; }
+  const type = document.getElementById('op-sx-type').value, label = OP_SX_TYPES[type] || type;
+  opSxBusy = true; opSxBtns(true);
+  try {
+    opSxSay('Reading shops…');
+    const meta = await opSxMeta(true);
+    const list = meta.filter(m => m.type === type);
+    if (!list.length) { opSxSay('No ' + label + ' shops found.', 'var(--chili)'); return; }
+    const shops = [], failed = []; let n = 0;
+    await opSxPool(list, 6, async m => {
+      try { shops.push(await opSxLoadShop(m)); } catch (e) { failed.push(m.name); }
+      opSxSay('Reading stock… ' + (++n) + '/' + list.length + ' shops');
+    });
+    if (!shops.length) { opSxSay('Could not read any shop\'s stock — check your connection and try again.', 'var(--chili)'); return; }
+    const rows = opSxBuildRows(shops);
+    const itemCount = rows.filter(r => r['Name']).length;
+    const ws = XLSX.utils.json_to_sheet(rows, { header: OP_SX_COLS });
+    ws['!cols'] = [{ wch: 24 }, { wch: 26 }, { wch: 28 }, { wch: 30 }, { wch: 9 }, { wch: 8 }, { wch: 22 }, { wch: 36 }, { wch: 20 }, { wch: 10 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Stock');
+    const r = await neshSaveXlsx(wb, 'stock_' + label.replace(/\s+/g, '_').toLowerCase() + '_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+    if (r === 'cancelled') { opSxSay('Download cancelled.'); return; }
+    let msg = 'Downloaded ' + itemCount + ' item' + (itemCount === 1 ? '' : 's') + ' from ' + shops.length + ' ' + label + ' shop' + (shops.length === 1 ? '' : 's') + (r === 'saved' ? ' — saved in ' + (window.neshLastSavePath || 'Documents') : '') + ' ✓';
+    if (failed.length) msg += '\nCould not read: ' + failed.join(', ') + ' (download again to include them).';
+    opSxSay(msg, failed.length ? 'var(--marigold)' : '#15803d');
+  } catch (err) {
+    opSxSay('Download failed: ' + (err && err.message ? err.message : 'try again.'), 'var(--chili)');
+  } finally { opSxBusy = false; opSxBtns(false); }
+}
+// true = unavailable, false = available, null = not given
+function opSxAvail(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  if (!s) return null;
+  if (['no', 'n', '0', 'false', 'unavailable', 'out', 'outofstock', 'out of stock'].includes(s)) return true;
+  if (['yes', 'y', '1', 'true', 'available', 'in', 'instock', 'in stock'].includes(s)) return false;
+  return null;
+}
+async function opSxImportFile(e) {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file || opSxBusy) return;
+  if (typeof XLSX === 'undefined') { opSxSay('Excel library not loaded — check internet', 'var(--chili)'); return; }
+  opSxBusy = true; opSxBtns(true);
+  try {
+    opSxSay('Reading file…');
+    const wbk = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const rows = XLSX.utils.sheet_to_json(wbk.Sheets[wbk.SheetNames[0]], { defval: '' });
+    if (!rows.length) { opSxSay('No rows found in that file.', 'var(--chili)'); return; }
+    const sampleKeys = Object.keys(rows[0]);
+    const findKey = (...al) => { const w = al.map(normalizeHeaderKey); return sampleKeys.find(k => w.includes(normalizeHeaderKey(k))); };
+    const idKey = findKey('shopid', 'restaurantid'), shopKey = findKey('shopname', 'shop', 'restaurantname', 'restaurant');
+    const nameKey = findKey('name', 'itemname'), descKey = findKey('discription', 'description', 'desc');
+    const priceKey = findKey('price', 'rate', 'amount'), unitKey = findKey('unit', 'soldby', 'perunit', 'uom');
+    const photoKey = findKey('photo', 'photourl', 'photolink', 'image', 'imageurl', 'imagelink', 'img', 'picture');
+    const portionsKey = findKey('portions', 'portion', 'sizes'), catKey = findKey('category', 'categories', 'itemcategory');
+    const availKey = findKey('available', 'availability', 'instock'), qKey = findKey('quarter', 'quarterprice', 'qtr');
+    const hKey = findKey('half', 'halfprice'), fKey = findKey('full', 'fullprice');
+    if (!nameKey || (!idKey && !shopKey)) { opSxSay('Columns "Shop ID" (or "Shop Name") and "Name" are needed. Download the stock first and use that file\'s columns.', 'var(--chili)'); return; }
+
+    const meta = await opSxMeta(false);
+    const byId = {}, byName = {};
+    meta.forEach(m => { byId[m.id] = m; const k = m.name.toLowerCase(); byName[k] = byName[k] ? 'dup' : m; });
+    const groups = {}, unknown = new Set(); let noName = 0;
+    rows.forEach(row => {
+      const sid = idKey ? String(row[idKey] || '').trim() : '', sn = shopKey ? String(row[shopKey] || '').trim() : '';
+      if (!sid && !sn) return;
+      let m = sid ? byId[sid] : null;
+      if (!m && sn) { const c = byName[sn.toLowerCase()]; if (c === 'dup') { unknown.add(sn + ' (two shops share this name — use Shop ID)'); return; } m = c || null; }
+      if (!m) { unknown.add(sid || sn); return; }
+      if (!String(row[nameKey] || '').trim()) { noName++; return; }
+      (groups[m.id] = groups[m.id] || { m, rows: [] }).rows.push(row);
+    });
+    const gids = Object.keys(groups);
+    if (!gids.length) { opSxSay('No row matched a shop' + (unknown.size ? ' (not found: ' + Array.from(unknown).slice(0, 5).join(', ') + ')' : '') + '.', 'var(--chili)'); return; }
+
+    const loaded = {}, failedShops = []; let ln = 0;
+    await opSxPool(gids, 6, async id => {
+      try { loaded[id] = await opSxLoadShop(groups[id].m); } catch (e2) { failedShops.push(groups[id].m.name); }
+      opSxSay('Checking existing stock… ' + (++ln) + '/' + gids.length + ' shops');
+    });
+
+    const { db, ref, push } = window.fb;
+    const plan = []; let nAdd = 0, nUpd = 0, nSame = 0, nBad = 0, nDup = 0;
+    const lc = v => String(v || '').trim().toLowerCase();
+    gids.forEach(id => {
+      const sh = loaded[id]; if (!sh) return;
+      const groc = sh.type === 'groceries';
+      const menuRef = ref(db, 'restaurants/' + sh.id + '/menu');
+      const idx = {};
+      Object.keys(sh.menu).forEach(iid => { const it = sh.menu[iid]; if (!it || !it.name) return; const k = lc(it.name) + '|' + (groc ? (it.unit || 'piece') : 'piece'); if (!(k in idx)) idx[k] = iid; });
+      const seen = new Set(), updates = {}, catItems = {}, catDisplay = {};
+      groups[id].rows.forEach(row => {
+        const name = String(row[nameKey] || '').trim();
+        const unit = (groc && unitKey) ? normalizeUnitCell(row[unitKey]) : 'piece';
+        const key = lc(name) + '|' + unit;
+        if (seen.has(key)) { nDup++; return; }
+        seen.add(key);
+        const desc = descKey ? String(row[descKey] || '').trim() : '';
+        let price = priceKey && String(row[priceKey]).trim() !== '' ? parseFloat(row[priceKey]) : NaN;
+        let photo = photoKey ? String(row[photoKey] || '').trim() : '';
+        if (photo && !/^https?:\/\//i.test(photo)) photo = '';
+        const pNames = [], pPrices = {};
+        if (!groc) [['Quarter', qKey], ['Half', hKey], ['Full', fKey]].forEach(pk => {
+          if (!pk[1]) return; const pv = parseFloat(row[pk[1]]);
+          if (!isNaN(pv) && pv > 0) { pNames.push(pk[0]); pPrices[pk[0]] = pv; }
+        });
+        if (portionsKey && pNames.length < 2) {
+          const pp = parsePortionsCell(row[portionsKey]);
+          if (pp.names.length >= 2) { pNames.length = 0; pp.names.forEach(n => { pNames.push(n); pPrices[n] = pp.prices[n]; }); }
+        }
+        const hasPortions = pNames.length >= 2;
+        if (hasPortions) price = pPrices[pNames[0]];
+        const avail = availKey ? opSxAvail(row[availKey]) : null;
+        let itemId = idx[key];
+        if (itemId) {
+          const ex = sh.menu[itemId], up = {};
+          if (descKey && desc !== String(ex.desc || '')) up.desc = desc;
+          if (!isNaN(price) && price >= 0 && price !== Number(ex.price)) up.price = price;
+          if (photo && photo !== ex.photo) up.photo = photo;
+          if (hasPortions && (pNames.map(n => n + '=' + pPrices[n]).join(', ') !== opSxPortionsText(ex))) { up.sizes = pNames; up.sizePrices = pPrices; }
+          if (avail !== null && avail !== !!ex.unavailable) up.unavailable = avail;
+          const ks = Object.keys(up);
+          if (ks.length) { ks.forEach(f => { updates[itemId + '/' + f] = up[f]; }); nUpd++; } else nSame++;
+        } else {
+          if (isNaN(price) || price < 0) { if (groc) price = 0; else { nBad++; return; } }
+          const obj = { name, desc, price, photo, unit };
+          if (hasPortions) { obj.sizes = pNames; obj.sizePrices = pPrices; }
+          const unavail = avail !== null ? avail : (groc && !(price > 0));
+          if (unavail) obj.unavailable = true;
+          itemId = push(menuRef).key; updates[itemId] = obj; idx[key] = itemId; nAdd++;
+        }
+        if (catKey) String(row[catKey] || '').split(/[|;]/).forEach(c => {
+          const cn = c.trim().slice(0, 30); if (!cn) return;
+          const lk = cn.toLowerCase();
+          if (!catDisplay[lk]) { catDisplay[lk] = cn; catItems[lk] = {}; }
+          catItems[lk][itemId] = true;
+        });
+      });
+      if (Object.keys(updates).length || Object.keys(catItems).length) plan.push({ sh, updates, catItems, catDisplay });
+    });
+    if (!plan.length) {
+      opSxSay('Nothing to change — ' + nSame + ' item' + (nSame === 1 ? ' is' : 's are') + ' already the same' + (failedShops.length ? '. Could not read: ' + failedShops.join(', ') : '') + '.', 'var(--marigold)');
+      return;
+    }
+    const skipTxt = [];
+    if (unknown.size) skipTxt.push('rows for unknown shops: ' + Array.from(unknown).slice(0, 5).join(', '));
+    if (failedShops.length) skipTxt.push('shops that could not be read: ' + failedShops.join(', '));
+    if (nBad) skipTxt.push(nBad + ' new item' + (nBad === 1 ? '' : 's') + ' without a price');
+    if (nDup) skipTxt.push(nDup + ' repeated row' + (nDup === 1 ? '' : 's'));
+    if (!confirm('Import stock into ' + plan.length + ' shop' + (plan.length === 1 ? '' : 's') + '?\n\n• ' + nAdd + ' new item' + (nAdd === 1 ? '' : 's') + '\n• ' + nUpd + ' item' + (nUpd === 1 ? '' : 's') + ' updated\n• ' + nSame + ' unchanged' + (skipTxt.length ? '\n\nSkipped — ' + skipTxt.join('; ') : ''))) { opSxSay('Import cancelled.'); return; }
+
+    // write menus (chunks of 300 paths per shop, 40 requests at a time)
+    const entries = [];
+    plan.forEach(pl => {
+      const ks = Object.keys(pl.updates);
+      for (let i = 0; i < ks.length; i += 300) { const u = {}; ks.slice(i, i + 300).forEach(k => { u[k] = pl.updates[k]; }); entries.push({ shopId: pl.sh.id, updates: u }); }
+    });
+    const badShops = new Set();
+    for (let i = 0; i < entries.length; i += 40) {
+      opSxSay('Saving… ' + Math.min(i + 40, entries.length) + '/' + entries.length);
+      const part = entries.slice(i, i + 40);
+      const rs = await neshOpMulti(part);
+      part.forEach((en, j) => { if (rs[j].status === 'rejected') badShops.add(en.shopId); });
+    }
+    // item categories (tabs on each shop's menu): add to a category of the same name, else create it
+    let catsTouched = 0, catFail = 0;
+    const { update } = window.fb;
+    for (const pl of plan) {
+      const lks = Object.keys(pl.catItems);
+      if (!lks.length || badShops.has(pl.sh.id)) continue;
+      try {
+        const existing = {}; let maxOrder = 0;
+        Object.keys(pl.sh.cats || {}).forEach(cid => { const v = pl.sh.cats[cid] || {}; existing[lc(v.name)] = cid; maxOrder = Math.max(maxOrder, Number(v.order) || 0); });
+        const catBase = 'restaurants/' + pl.sh.id + '/itemCategories', cu = {};
+        lks.forEach(lk => {
+          if (existing[lk]) Object.keys(pl.catItems[lk]).forEach(iid => { cu[existing[lk] + '/items/' + iid] = true; });
+          else { maxOrder += 1; cu[push(ref(db, catBase)).key] = { name: pl.catDisplay[lk], order: maxOrder, items: pl.catItems[lk] }; }
+          catsTouched++;
+        });
+        await update(ref(db, catBase), cu);
+      } catch (e3) { catFail++; }
+    }
+    const okShops = plan.length - badShops.size;
+    let msg = 'Done — ' + nAdd + ' added, ' + nUpd + ' updated in ' + okShops + ' shop' + (okShops === 1 ? '' : 's') + (catsTouched ? ', ' + catsTouched + ' categor' + (catsTouched === 1 ? 'y' : 'ies') + ' set' : '') + '.';
+    if (badShops.size) msg += '\nCould not save: ' + plan.filter(pl => badShops.has(pl.sh.id)).map(pl => pl.sh.name).join(', ') + ' — import again to retry (finished items are only updated, never duplicated).';
+    if (catFail) msg += '\nCategories failed for ' + catFail + ' shop' + (catFail === 1 ? '' : 's') + '.';
+    if (skipTxt.length) msg += '\nSkipped — ' + skipTxt.join('; ') + '.';
+    opSxSay(msg, badShops.size ? 'var(--chili)' : '#15803d');
+    if (okShops) showToast('Stock imported for ' + okShops + ' shop' + (okShops === 1 ? '' : 's'));
+  } catch (err) {
+    opSxSay('Import failed: ' + (err && err.message ? err.message : 'check your connection and try again.'), 'var(--chili)');
+  } finally { opSxBusy = false; opSxBtns(false); }
 }
 
 // ---- Bulk upload photos to a section — matches each photo's filename to
