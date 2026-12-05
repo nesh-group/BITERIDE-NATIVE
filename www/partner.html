@@ -2563,7 +2563,7 @@ window.neshSaveXlsx = function (wb, filename) {
       <button type="button" class="op-btn op-btn-push" id="op-sx-photo-export-btn" onclick="opSxPhotoExport()">📤 Export item photos (Excel)</button>
       <input type="file" id="op-sx-photo-import-input" accept=".xlsx,.xls,.csv" style="display:none;" onchange="opSxPhotoImportFile(event)" />
       <button type="button" class="op-btn op-btn-push" id="op-sx-photo-import-btn" onclick="document.getElementById('op-sx-photo-import-input').click()">📥 Import item photos (Excel)</button>
-      <p class="op-note" style="margin:16px 0 6px;"><b>🗑 Delete all stock</b> — permanently deletes the stock of <b>every shop</b> in the category picked above (the same one used for Download). Shops, logins and orders are not touched. <b>Download first if you want a backup.</b> You must type DELETE to confirm.</p>
+      <p class="op-note" style="margin:16px 0 6px;"><b>🗑 Delete all stock</b> — permanently deletes the stock of <b>every shop</b> in the category picked above (the same one used for Download). Shops, logins and orders are not touched. <b>Download first if you want a backup.</b> A delete code is needed to confirm.</p>
       <button type="button" class="op-btn op-btn-danger" id="op-sx-delete-btn" onclick="opSxDeleteAll()">🗑 Delete all stock of this category</button>
       <p class="op-note" id="op-sx-status" style="margin-top:8px; display:none;"></p>
     </div>
@@ -15513,9 +15513,9 @@ async function opSxDeleteAll() {
       opSxSay('Counting stock… ' + (++n) + '/' + list.length + ' shops');
     });
     if (!withStock.length) { opSxSay('All ' + label + ' shops already have no stock.', 'var(--marigold)'); return; }
-    const typed = prompt('This will permanently delete ' + total + ' stock item' + (total === 1 ? '' : 's') + ' from ' + withStock.length + ' ' + label + ' shop' + (withStock.length === 1 ? '' : 's') + '.\nThis cannot be undone — download the stock first if you need a backup.\n\nType DELETE to confirm:');
+    const typed = prompt('This will permanently delete ' + total + ' stock item' + (total === 1 ? '' : 's') + ' from ' + withStock.length + ' ' + label + ' shop' + (withStock.length === 1 ? '' : 's') + '.\nThis cannot be undone — download the stock first if you need a backup.\n\nEnter the delete code to confirm:');
     if (typed === null) { opSxSay('Cancelled — nothing deleted.'); return; }
-    if (String(typed).trim() !== 'DELETE') { opSxSay('Not confirmed (you must type DELETE exactly) — nothing deleted.', 'var(--chili)'); return; }
+    if (String(typed).trim() !== '9061') { opSxSay('Wrong code — nothing deleted.', 'var(--chili)'); return; }
     let done = 0; const failed = [];
     await opSxPool(withStock, 4, async m => {
       try { await neshOpMenuClear(m.id); } catch (e) { failed.push(m.name); }
