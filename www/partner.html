@@ -2556,6 +2556,15 @@ window.neshSaveXlsx = function (wb, filename) {
       <p class="op-note" style="margin:16px 0 6px;"><b>📥 Import</b> — upload the same Excel file (after editing, or a new one in the same columns) for all shops together. Each row goes to the shop named in its <b>Shop ID</b> (or <b>Shop Name</b>) column, and Food / Groceries is detected from that shop automatically. An item the shop already has (same name) is updated; a new name is added. Items are never deleted.</p>
       <input type="file" id="op-sx-import-input" accept=".xlsx,.xls,.csv" style="display:none;" onchange="opSxImportFile(event)" />
       <button type="button" class="op-btn op-btn-push" id="op-sx-import-btn" onclick="document.getElementById('op-sx-import-input').click()">📥 Import stock for all shops (Excel)</button>
+      <p class="op-note" style="margin:16px 0 6px;"><b>📷 Step 1 — Photos → links Excel</b> — pick many photos (or one .zip of photos). <b>Name each photo file exactly like the item name</b> (e.g. "Chicken Biryani.jpg"). Every photo is uploaded and you get an Excel with <b>Name</b> and <b>Photo</b> (link). This does not change any shop's stock. Then use <b>Import item photos</b> below to put them on the items.</p>
+      <input type="file" id="op-sx-photo-gen-input" accept="image/*,.zip" multiple style="display:none;" onchange="opSxPhotoGen(event)" />
+      <button type="button" class="op-btn op-btn-push" id="op-sx-photo-gen-btn" onclick="document.getElementById('op-sx-photo-gen-input').click()">📷 Upload photos → get links Excel</button>
+      <p class="op-note" style="margin:16px 0 6px;"><b>🖼 Step 2 — Photos (Excel)</b> — only two columns: <b>Name</b> and <b>Photo</b> (photo link). Works for the category picked above and is <b>not tied to one shop</b>: a photo is applied to every shop's item with that same name. Export gives one row per item name (a name used by many shops appears once).</p>
+      <button type="button" class="op-btn op-btn-push" id="op-sx-photo-export-btn" onclick="opSxPhotoExport()">📤 Export item photos (Excel)</button>
+      <input type="file" id="op-sx-photo-import-input" accept=".xlsx,.xls,.csv" style="display:none;" onchange="opSxPhotoImportFile(event)" />
+      <button type="button" class="op-btn op-btn-push" id="op-sx-photo-import-btn" onclick="document.getElementById('op-sx-photo-import-input').click()">📥 Import item photos (Excel)</button>
+      <p class="op-note" style="margin:16px 0 6px;"><b>🗑 Delete all stock</b> — permanently deletes the stock of <b>every shop</b> in the category picked above (the same one used for Download). Shops, logins and orders are not touched. <b>Download first if you want a backup.</b> You must type DELETE to confirm.</p>
+      <button type="button" class="op-btn op-btn-danger" id="op-sx-delete-btn" onclick="opSxDeleteAll()">🗑 Delete all stock of this category</button>
       <p class="op-note" id="op-sx-status" style="margin-top:8px; display:none;"></p>
     </div>
   </div>
@@ -15233,7 +15242,7 @@ function opSxSay(msg, color) {
   const el = document.getElementById('op-sx-status'); if (!el) return;
   el.style.display = 'block'; el.style.color = color || 'var(--marigold)'; el.textContent = msg;
 }
-function opSxBtns(dis) { ['op-sx-download-btn', 'op-sx-import-btn'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = dis; }); }
+function opSxBtns(dis) { ['op-sx-download-btn', 'op-sx-import-btn', 'op-sx-delete-btn', 'op-sx-photo-export-btn', 'op-sx-photo-import-btn', 'op-sx-photo-gen-btn'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = dis; }); }
 async function opSxPool(items, n, fn) {
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
@@ -15326,6 +15335,200 @@ async function opSxDownload() {
     opSxSay(msg, failed.length ? 'var(--marigold)' : '#15803d');
   } catch (err) {
     opSxSay('Download failed: ' + (err && err.message ? err.message : 'try again.'), 'var(--chili)');
+  } finally { opSxBusy = false; opSxBtns(false); }
+}
+// Photos -> links: upload image files (name = item name) and download an Excel with Name + Photo link.
+async function opSxPhotoGen(e) {
+  const picked = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (!picked.length || opSxBusy) return;
+  if (typeof XLSX === 'undefined') { opSxSay('Excel library not loaded — check internet', 'var(--chili)'); return; }
+  opSxBusy = true; opSxBtns(true);
+  try {
+    const files = [];
+    for (const f of picked) {
+      if (/\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed') {
+        if (typeof JSZip === 'undefined') { opSxSay('Zip library not loaded — check internet, or pick the photos directly.', 'var(--chili)'); return; }
+        opSxSay('Opening zip…');
+        const z = await JSZip.loadAsync(f);
+        const names = Object.keys(z.files).filter(n => !z.files[n].dir && /\.(jpe?g|png|webp|gif|bmp)$/i.test(n) && !/(^|\/)(__MACOSX|\.)/.test(n));
+        for (const n of names) { const b = await z.files[n].async('blob'); files.push({ name: n.split('/').pop(), blob: b }); }
+      } else if (/^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name)) files.push({ name: f.name, blob: f });
+    }
+    if (!files.length) { opSxSay('No photos found.', 'var(--chili)'); return; }
+    const rows = [], failed = []; let done = 0;
+    await opSxPool(files, 3, async f => {
+      try {
+        const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = ev => res(ev.target.result); r.onerror = rej; r.readAsDataURL(f.blob); });
+        const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = dataUrl; });
+        const blob = await resizeImageToBlob(img, 600, 0.7);
+        const url = await uploadPhotoToCloudinary(blob);
+        rows.push({ Name: stripExt(f.name).trim(), Photo: url });
+      } catch (err) { failed.push(f.name); }
+      opSxSay('Uploading photos… ' + (++done) + '/' + files.length);
+    });
+    if (!rows.length) { opSxSay('No photo could be uploaded — check your connection and try again.', 'var(--chili)'); return; }
+    rows.sort((a, b) => a.Name.localeCompare(b.Name));
+    const ws = XLSX.utils.json_to_sheet(rows, { header: ['Name', 'Photo'] });
+    ws['!cols'] = [{ wch: 34 }, { wch: 60 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Photos');
+    const r = await neshSaveXlsx(wb, 'photo_links_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+    if (r === 'cancelled') { opSxSay('Cancelled — photos were uploaded but the Excel was not saved.'); return; }
+    let msg = rows.length + ' photo' + (rows.length === 1 ? '' : 's') + ' uploaded — links Excel ' + (r === 'saved' ? 'saved in ' + (window.neshLastSavePath || 'Documents') : 'downloaded') + ' ✓\nNow use "Import item photos (Excel)" with that file.';
+    if (failed.length) msg += '\nFailed: ' + failed.slice(0, 10).join(', ') + (failed.length > 10 ? ' …' : '') + ' (' + failed.length + ') — upload these again.';
+    opSxSay(msg, failed.length ? 'var(--marigold)' : '#15803d');
+  } catch (err) {
+    opSxSay('Failed: ' + (err && err.message ? err.message : 'try again.'), 'var(--chili)');
+  } finally { opSxBusy = false; opSxBtns(false); }
+}
+// Item photos for a whole category: Excel with just Name + Photo (not tied to a shop).
+async function opSxPhotoExport() {
+  if (opSxBusy) return;
+  if (typeof XLSX === 'undefined') { opSxSay('Excel library not loaded — check internet', 'var(--chili)'); return; }
+  const type = document.getElementById('op-sx-type').value, label = OP_SX_TYPES[type] || type;
+  opSxBusy = true; opSxBtns(true);
+  try {
+    opSxSay('Reading shops…');
+    const meta = await opSxMeta(true);
+    const list = meta.filter(m => m.type === type);
+    if (!list.length) { opSxSay('No ' + label + ' shops found.', 'var(--chili)'); return; }
+    const byName = {}; let n = 0, failed = 0;
+    await opSxPool(list, 6, async m => {
+      try {
+        const menu = await neshFetchMenu(m.id) || {};
+        Object.keys(menu).forEach(id => {
+          const it = menu[id]; if (!it || !it.name) return;
+          const nm = String(it.name).trim(), k = nm.toLowerCase();
+          const ph = (it.photo && /^https?:\/\//i.test(it.photo) && String(it.photo).length < 30000) ? it.photo : '';
+          if (!byName[k]) byName[k] = { Name: nm, Photo: ph }; else if (!byName[k].Photo && ph) byName[k].Photo = ph;
+        });
+      } catch (e) { failed++; }
+      opSxSay('Reading stock… ' + (++n) + '/' + list.length + ' shops');
+    });
+    const rows = Object.values(byName).sort((a, b) => a.Name.localeCompare(b.Name));
+    if (!rows.length) { opSxSay('No items found.', 'var(--chili)'); return; }
+    const ws = XLSX.utils.json_to_sheet(rows, { header: ['Name', 'Photo'] });
+    ws['!cols'] = [{ wch: 34 }, { wch: 60 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Photos');
+    const r = await neshSaveXlsx(wb, 'photos_' + label.replace(/\s+/g, '_').toLowerCase() + '_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+    if (r === 'cancelled') { opSxSay('Export cancelled.'); return; }
+    const withPh = rows.filter(r2 => r2.Photo).length;
+    let msg = 'Exported ' + rows.length + ' item names (' + withPh + ' with photo, ' + (rows.length - withPh) + ' without)' + (r === 'saved' ? ' — saved in ' + (window.neshLastSavePath || 'Documents') : '') + ' ✓';
+    if (failed) msg += '\n' + failed + ' shop(s) could not be read — export again to include them.';
+    opSxSay(msg, failed ? 'var(--marigold)' : '#15803d');
+  } catch (err) {
+    opSxSay('Export failed: ' + (err && err.message ? err.message : 'try again.'), 'var(--chili)');
+  } finally { opSxBusy = false; opSxBtns(false); }
+}
+async function opSxPhotoImportFile(e) {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file || opSxBusy) return;
+  if (typeof XLSX === 'undefined') { opSxSay('Excel library not loaded — check internet', 'var(--chili)'); return; }
+  const type = document.getElementById('op-sx-type').value, label = OP_SX_TYPES[type] || type;
+  opSxBusy = true; opSxBtns(true);
+  try {
+    opSxSay('Reading file…');
+    const wbk = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const rows = XLSX.utils.sheet_to_json(wbk.Sheets[wbk.SheetNames[0]], { defval: '' });
+    if (!rows.length) { opSxSay('No rows found in that file.', 'var(--chili)'); return; }
+    const keys = Object.keys(rows[0]);
+    const findKey = (...al) => { const w = al.map(normalizeHeaderKey); return keys.find(k => w.includes(normalizeHeaderKey(k))); };
+    const nameKey = findKey('name', 'itemname', 'item'), photoKey = findKey('photo', 'photourl', 'photolink', 'image', 'imageurl', 'imagelink', 'img', 'picture');
+    if (!nameKey || !photoKey) { opSxSay('Columns "Name" and "Photo" are needed.', 'var(--chili)'); return; }
+    const lc = v => String(v || '').trim().toLowerCase();
+    const photoOf = {}; let bad = 0;
+    rows.forEach(r => {
+      const nm = lc(r[nameKey]), ph = String(r[photoKey] || '').trim();
+      if (!nm || !ph) return;
+      if (!/^https?:\/\//i.test(ph)) { bad++; return; }
+      photoOf[nm] = ph;
+    });
+    const names = Object.keys(photoOf);
+    if (!names.length) { opSxSay('No row has both a name and a photo link (http/https).', 'var(--chili)'); return; }
+    opSxSay('Reading shops…');
+    const meta = await opSxMeta(false);
+    const list = meta.filter(m => m.type === type);
+    if (!list.length) { opSxSay('No ' + label + ' shops found.', 'var(--chili)'); return; }
+    const plan = [], matched = new Set(); let n = 0, nItems = 0, nSame = 0, failedRead = 0;
+    await opSxPool(list, 6, async m => {
+      try {
+        const menu = await neshFetchMenu(m.id) || {}, updates = {};
+        Object.keys(menu).forEach(id => {
+          const it = menu[id]; if (!it || !it.name) return;
+          const k = lc(it.name), ph = photoOf[k]; if (!ph) return;
+          matched.add(k);
+          if (it.photo === ph) { nSame++; return; }
+          updates[id + '/photo'] = ph; nItems++;
+        });
+        if (Object.keys(updates).length) plan.push({ shopId: m.id, name: m.name, updates });
+      } catch (e2) { failedRead++; }
+      opSxSay('Matching items… ' + (++n) + '/' + list.length + ' shops');
+    });
+    if (!plan.length) {
+      opSxSay('Nothing to change — ' + matched.size + ' name' + (matched.size === 1 ? '' : 's') + ' matched, photos already the same' + (failedRead ? '. ' + failedRead + ' shop(s) could not be read.' : '.'), 'var(--marigold)');
+      return;
+    }
+    const unmatched = names.filter(k => !matched.has(k)).length;
+    if (!confirm('Set photos in ' + plan.length + ' ' + label + ' shop' + (plan.length === 1 ? '' : 's') + '?\n\n• ' + nItems + ' item photo' + (nItems === 1 ? '' : 's') + ' will be set/replaced\n• ' + nSame + ' already the same\n• ' + unmatched + ' name' + (unmatched === 1 ? '' : 's') + ' in the file not found in any shop' + (bad ? '\n• ' + bad + ' row(s) ignored (photo is not an http link)' : '') + '\n\nContinue?')) { opSxSay('Cancelled — nothing changed.'); return; }
+    const entries = [];
+    plan.forEach(pl => {
+      const ks = Object.keys(pl.updates);
+      for (let i = 0; i < ks.length; i += 300) { const u = {}; ks.slice(i, i + 300).forEach(k => { u[k] = pl.updates[k]; }); entries.push({ shopId: pl.shopId, updates: u }); }
+    });
+    const badShops = new Set();
+    for (let i = 0; i < entries.length; i += 40) {
+      opSxSay('Saving… ' + Math.min(i + 40, entries.length) + '/' + entries.length);
+      const part = entries.slice(i, i + 40);
+      const rs = await neshOpMulti(part);
+      part.forEach((en, j) => { if (rs[j].status === 'rejected') badShops.add(en.shopId); });
+    }
+    const okShops = plan.length - badShops.size;
+    let msg = 'Done — photos set for ' + nItems + ' item' + (nItems === 1 ? '' : 's') + ' in ' + okShops + ' shop' + (okShops === 1 ? '' : 's') + '.';
+    if (badShops.size) msg += '\nCould not save: ' + plan.filter(pl => badShops.has(pl.shopId)).map(pl => pl.name).join(', ') + ' — import again to retry.';
+    if (failedRead) msg += '\n' + failedRead + ' shop(s) could not be read.';
+    opSxSay(msg, badShops.size ? 'var(--chili)' : '#15803d');
+    if (okShops) showToast('Photos updated in ' + okShops + ' shop' + (okShops === 1 ? '' : 's'));
+  } catch (err) {
+    opSxSay('Import failed: ' + (err && err.message ? err.message : 'check your connection and try again.'), 'var(--chili)');
+  } finally { opSxBusy = false; opSxBtns(false); }
+}
+// Deletes the ENTIRE stock (menu) of every shop in the picked category. Typed confirmation, then one clear per shop.
+async function opSxDeleteAll() {
+  if (opSxBusy) return;
+  const type = document.getElementById('op-sx-type').value, label = OP_SX_TYPES[type] || type;
+  opSxBusy = true; opSxBtns(true);
+  try {
+    opSxSay('Reading shops…');
+    const meta = await opSxMeta(true);
+    const list = meta.filter(m => m.type === type);
+    if (!list.length) { opSxSay('No ' + label + ' shops found.', 'var(--chili)'); return; }
+    let total = 0, n = 0; const withStock = [];
+    await opSxPool(list, 6, async m => {
+      try {
+        const menu = await neshFetchMenu(m.id);
+        const c = Object.keys(menu || {}).length;
+        if (c > 0) { withStock.push(m); total += c; }
+      } catch (e) { withStock.push(m); }
+      opSxSay('Counting stock… ' + (++n) + '/' + list.length + ' shops');
+    });
+    if (!withStock.length) { opSxSay('All ' + label + ' shops already have no stock.', 'var(--marigold)'); return; }
+    const typed = prompt('This will permanently delete ' + total + ' stock item' + (total === 1 ? '' : 's') + ' from ' + withStock.length + ' ' + label + ' shop' + (withStock.length === 1 ? '' : 's') + '.\nThis cannot be undone — download the stock first if you need a backup.\n\nType DELETE to confirm:');
+    if (typed === null) { opSxSay('Cancelled — nothing deleted.'); return; }
+    if (String(typed).trim() !== 'DELETE') { opSxSay('Not confirmed (you must type DELETE exactly) — nothing deleted.', 'var(--chili)'); return; }
+    let done = 0; const failed = [];
+    await opSxPool(withStock, 4, async m => {
+      try { await neshOpMenuClear(m.id); } catch (e) { failed.push(m.name); }
+      opSxSay('Deleting stock… ' + (++done) + '/' + withStock.length + ' shops');
+    });
+    opSxMetaCache = null;
+    const ok = withStock.length - failed.length;
+    let msg = 'Deleted all stock of ' + ok + ' ' + label + ' shop' + (ok === 1 ? '' : 's') + ' ✓';
+    if (failed.length) msg += '\nCould not delete: ' + failed.join(', ') + ' (try again).';
+    opSxSay(msg, failed.length ? 'var(--marigold)' : '#15803d');
+    if (ok) showToast('Stock deleted from ' + ok + ' shop' + (ok === 1 ? '' : 's'));
+  } catch (err) {
+    opSxSay('Delete failed: ' + (err && err.message ? err.message : 'try again.'), 'var(--chili)');
   } finally { opSxBusy = false; opSxBtns(false); }
 }
 // true = unavailable, false = available, null = not given
