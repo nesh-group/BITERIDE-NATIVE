@@ -2733,6 +2733,16 @@ window.neshSaveXlsx = function (wb, filename) {
     <div class="op-section-body">
       <p class="op-note"><b>Deleting cannot be undone.</b> Only images.neshapp.in photos can be deleted. Each entry can be the full link or just the file name (e.g. <code>v1792317383/abc.jpg</code>).</p>
 
+      <h3 style="margin:14px 0 6px;font-size:15px;">0. Scan unused photos</h3>
+      <p class="op-note">Checks the server database and Firebase banners, posters and notification images. Photos newer than 7 days are never listed. Nothing is deleted by the scan.</p>
+      <button id="r2b-scan-go" class="op-save-btn" style="width:100%;" onclick="r2bScan()">🔍 Scan unused</button>
+      <p class="op-note" id="r2b-scan-msg" style="white-space:pre-wrap;"></p>
+      <div id="r2b-scan-btns" style="display:none;gap:8px;flex-wrap:wrap;">
+        <button class="op-save-btn" style="flex:1;min-width:140px;" onclick="r2bLoadUnused(10)">Load first 10 into list</button>
+        <button class="op-save-btn" style="flex:1;min-width:140px;" onclick="r2bLoadUnused(0)">Load all unused into list</button>
+      </div>
+      <p class="op-note" id="r2b-scan-note" style="white-space:pre-wrap;"></p>
+
       <h3 style="margin:14px 0 6px;font-size:15px;">1. Delete one photo</h3>
       <input id="r2b-one" placeholder="https://images.neshapp.in/..." autocomplete="off" autocapitalize="off" style="width:100%;box-sizing:border-box;padding:10px;font-size:14px;">
       <button class="op-save-btn" style="width:100%;margin-top:8px;" onclick="r2bDeleteOne()">Delete this photo</button>
@@ -22631,6 +22641,30 @@ async function r2bImport(inp){
     msg.textContent=f.name+': '+added+' links added to the list. Check the list, then type DELETE below.';
   }catch(e){ msg.textContent='Could not read the file: '+e.message; }
   inp.value='';
+}
+var R2B_SCAN=null;
+async function r2bScan(){
+  var msg=document.getElementById('r2b-scan-msg'), box=document.getElementById('r2b-scan-btns'), btn=document.getElementById('r2b-scan-go'), note=document.getElementById('r2b-scan-note');
+  var tok=neshOpToken(); if(!tok){ msg.textContent='No operator login - log out and log in again'; return; }
+  btn.disabled=true; box.style.display='none'; note.textContent=''; R2B_SCAN=null; msg.textContent='Scanning... (can take up to a minute)';
+  try{
+    var r=await fetch(NESH_API+'/photos/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({opToken:tok})});
+    var t=await r.text(), j={}; try{ j=JSON.parse(t); }catch(e){}
+    if(r.status===403) throw new Error('Login expired - log in again');
+    if(r.status===429) throw new Error('Scan already running or too soon - wait 10 seconds and try again');
+    if(!r.ok||!j.ok) throw new Error('HTTP '+r.status+' '+t.slice(0,120));
+    R2B_SCAN=j;
+    var f=Object.keys(j.byFolder||{}).map(function(k){ return k+': '+j.byFolder[k]; }).join(', ');
+    msg.textContent='Total files: '+j.total+'\nIn use (database): '+j.inDb+'\nIn use (Firebase only): '+j.fbOnly+'\nNew, under 7 days (kept): '+j.fresh+'\nSkipped (not photos): '+j.skipped+'\nUNUSED: '+j.unusedCount+(f?'\nFolders: '+f:'')+'\nFirebase data read: '+j.fbKB+' KB';
+    box.style.display=j.unusedCount?'flex':'none';
+  }catch(e){ msg.textContent='Scan failed: '+e.message; }
+  btn.disabled=false;
+}
+function r2bLoadUnused(n){
+  if(!R2B_SCAN||!R2B_SCAN.unused) return;
+  var a=n?R2B_SCAN.unused.slice(0,n):R2B_SCAN.unused;
+  document.getElementById('r2b-list').value=a.join('\n'); r2bCount();
+  document.getElementById('r2b-scan-note').textContent=a.length+' links loaded into the list below. Open a few of them to check, then type DELETE.';
 }
 var R2B_STOP=false;
 function r2bStop(){ R2B_STOP=true; var l=document.getElementById('r2b-log'); if(l) l.textContent+='\nStopping...'; }
