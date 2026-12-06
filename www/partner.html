@@ -2756,6 +2756,7 @@ window.neshSaveXlsx = function (wb, filename) {
       <p class="op-note" style="margin-top:12px;">Type <b>DELETE</b> to confirm:</p>
       <input id="r2b-cf" autocomplete="off" placeholder="DELETE" style="width:100%;box-sizing:border-box;padding:10px;font-size:15px;">
       <button id="r2b-go" class="op-save-btn" style="width:100%;margin-top:10px;" onclick="r2bRun()">Delete all in list from R2</button>
+      <button id="r2b-stop" class="op-save-btn" style="width:100%;margin-top:8px;display:none;" onclick="r2bStop()">Stop</button>
       <div style="height:10px;background:#eee;border-radius:6px;overflow:hidden;margin-top:12px;"><i id="r2b-bar" style="display:block;height:100%;width:0;background:#16a34a;"></i></div>
       <p class="op-note" id="r2b-log" style="white-space:pre-wrap;"></p>
     </div>
@@ -22596,6 +22597,7 @@ async function r2bOne(url){
   catch(e){ throw new Error('Cannot reach server: '+e.message); }
   var t=await r.text(), j={}; try{ j=JSON.parse(t); }catch(e){}
   if(r.status===401) throw new Error('LOGIN: session expired, log in again');
+  if(r.status===429){ var er=new Error('RATE: too many requests'); er.rate=true; var ra=parseInt(r.headers.get('Retry-After')||'0',10); er.retryAfter=isNaN(ra)?0:ra; throw er; }
   if(!r.ok||!j.ok) throw new Error('HTTP '+r.status+' '+t.slice(0,150));
 }
 async function r2bDeleteOne(){
@@ -22630,17 +22632,37 @@ async function r2bImport(inp){
   }catch(e){ msg.textContent='Could not read the file: '+e.message; }
   inp.value='';
 }
+var R2B_STOP=false;
+function r2bStop(){ R2B_STOP=true; var l=document.getElementById('r2b-log'); if(l) l.textContent+='\nStopping...'; }
+function r2bSleep(ms){ return new Promise(function(r){ setTimeout(r,ms); }); }
 async function r2bRun(){
-  var cf=document.getElementById('r2b-cf'), log=document.getElementById('r2b-log'), bar=document.getElementById('r2b-bar'), go=document.getElementById('r2b-go');
+  var cf=document.getElementById('r2b-cf'), log=document.getElementById('r2b-log'), bar=document.getElementById('r2b-bar'), go=document.getElementById('r2b-go'), st=document.getElementById('r2b-stop');
   if(cf.value!=='DELETE'){ log.textContent='Type DELETE first.'; return; }
   var raw=r2bLines(), urls=Array.from(new Set(raw.map(r2bToUrl).filter(Boolean))); if(!urls.length){ log.textContent='List is empty.'; return; }
   var skipped=raw.length-raw.filter(function(x){return r2bToUrl(x);}).length;
-  go.disabled=true; var done=0,ok=0,bad=[],i=0,stop=false,lastErr='';
-  async function worker(){ while(!stop){ var k=i++; if(k>=urls.length) return; try{ await r2bOne(urls[k]); ok++; }catch(e){ bad.push(urls[k]); lastErr=e.message; if(e.message.indexOf('LOGIN')===0||e.message.indexOf('No operator')===0||e.message.indexOf('Cannot reach')===0) stop=true; } done++; bar.style.width=(done*100/urls.length)+'%'; log.textContent=done+' / '+urls.length+'   ok '+ok+'   failed '+bad.length; } }
-  await Promise.all([worker(),worker(),worker()]);
-  log.textContent='Finished: '+ok+' deleted, '+bad.length+' not deleted.'+(skipped?'\n'+skipped+' entries skipped (not images.neshapp.in links).':'')+(lastErr?'\nLast error: '+lastErr:'');
-  document.getElementById('r2b-list').value=bad.join('\n'); r2bCount(); cf.value='';
-  go.disabled=false;
+  go.disabled=true; if(st) st.style.display='block'; R2B_STOP=false;
+  var ok=0,bad=[],gap=700,lastErr='',note='',fatal=false,done=0;
+  for(var i=0;i<urls.length&&!R2B_STOP&&!fatal;i++){
+    var tries=0, success=false;
+    while(!success&&!R2B_STOP){
+      try{ await r2bOne(urls[i]); success=true; ok++; if(gap>700) gap=Math.max(700,Math.round(gap*0.9)); }
+      catch(e){
+        if(e.rate){ tries++; gap=Math.min(15000,Math.max(gap*2,1500)); var wait=Math.max((e.retryAfter||0)*1000,Math.min(60000,3000*tries)); note='Server says too many requests - waiting '+Math.round(wait/1000)+'s (this is normal, it will continue by itself)';
+          log.textContent=done+' / '+urls.length+'   ok '+ok+'   failed '+bad.length+'\n'+note; await r2bSleep(wait); if(tries>=8){ bad.push(urls[i]); lastErr='Server keeps refusing (429 too many). Try again later.'; break; } continue; }
+        bad.push(urls[i]); lastErr=e.message;
+        if(e.message.indexOf('LOGIN')===0||e.message.indexOf('No operator')===0||e.message.indexOf('Cannot reach')===0) fatal=true;
+        break;
+      }
+    }
+    done=i+1; bar.style.width=(done*100/urls.length)+'%';
+    log.textContent=done+' / '+urls.length+'   ok '+ok+'   failed '+bad.length+(note&&gap>700?'\n(slowed down: '+(gap/1000).toFixed(1)+'s per photo)':'');
+    if(!R2B_STOP&&!fatal) await r2bSleep(gap);
+  }
+  var left=urls.slice(done).filter(function(x){return bad.indexOf(x)<0;});
+  var remain=bad.concat(left);
+  log.textContent=(R2B_STOP?'Stopped. ':'Finished: ')+ok+' deleted, '+remain.length+' left in the list.'+(skipped?'\n'+skipped+' entries skipped (not images.neshapp.in links).':'')+(lastErr?'\nLast error: '+lastErr:'');
+  document.getElementById('r2b-list').value=remain.join('\n'); r2bCount(); cf.value='';
+  go.disabled=false; if(st) st.style.display='none';
 }
 (function(){ var o=window.opOpenSection; if(typeof o==='function'){ window.opOpenSection=function(n){ var r=o.apply(this,arguments); if(n==='r2-bulk') r2bInit(); return r; }; } })();
 </script>
