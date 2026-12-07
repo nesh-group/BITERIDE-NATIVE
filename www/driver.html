@@ -6841,6 +6841,16 @@ async function registerForOrderPushNotifications() {
       } catch (e) {
         console.error('Failed to save FCM token:', e);
       }
+      // This app must never get customer broadcasts (offers etc.): leave the customer topics, and join its own role topic (driver notifications from the Operator Panel).
+      try {
+        // retried (up to 5 times, growing gap) until the server confirms ok - a single silent failure used to leave this device on the customer topics
+        (function leaveCustomerTopics(n) {
+          fetch('https://broad-paper-6445.raise3715.workers.dev', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'unsubscribe_customer_topics', role: 'driver', token: token.value }) })
+            .then(function (r) { if (!r.ok) throw new Error('unsub ' + r.status); })
+            .catch(function () { if (n < 5) setTimeout(function () { leaveCustomerTopics(n + 1); }, 4000 * (n + 1)); });
+        })(0);
+      } catch (e) {}
     });
 
     PushNotifications.addListener('registrationError', (err) => {

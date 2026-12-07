@@ -2976,6 +2976,13 @@ window.neshSaveXlsx = function (wb, filename) {
       </div>
       <img id="op-notify-image-preview" style="display:none;max-width:120px;max-height:120px;border-radius:6px;margin-top:8px;border:1px solid #b7d3be;">
       <div style="margin:14px 0 4px;">
+        <p class="op-note" style="margin-bottom:6px;">Who should get this notification?</p>
+        <label style="color:#15803d;font-size:.85rem;margin-right:16px;"><input type="checkbox" id="op-notify-aud-customers" checked onchange="opNotifyAudienceChanged()"> 🛍️ Customers</label>
+        <label style="color:#15803d;font-size:.85rem;margin-right:16px;"><input type="checkbox" id="op-notify-aud-drivers" onchange="opNotifyAudienceChanged()"> 🚚 Drivers</label>
+        <label style="color:#15803d;font-size:.85rem;"><input type="checkbox" id="op-notify-aud-partners" onchange="opNotifyAudienceChanged()"> 🍽️ Restaurant Partners</label>
+        <p class="op-note" style="margin:6px 0 0;">Drivers / Partners get it only after they have opened the latest app once. When the app is open on screen it may not show.</p>
+      </div>
+      <div id="op-notify-cust-block" style="margin:14px 0 4px;">
         <p class="op-note" style="margin-bottom:6px;">Send to which customers? <span style="color:#475569;">(a customer's zone = the zone of their last known location in the app)</span></p>
         <label style="color:#15803d;font-size:.85rem;display:block;margin-bottom:4px;"><input type="checkbox" id="op-notify-all" checked onchange="opNotifyTargetChanged('all')"> 🌍 All customers</label>
         <div id="op-notify-zones" style="color:#15803d;font-size:.85rem;line-height:1.9;">Loading zones...</div>
@@ -11845,6 +11852,18 @@ function opRenderNotifyZones() {
   ).join('');
   opNotifyTargetChanged();
 }
+function opNotifyAudience() {
+  const a = [];
+  if (document.getElementById('op-notify-aud-customers') && document.getElementById('op-notify-aud-customers').checked) a.push('customers');
+  if (document.getElementById('op-notify-aud-drivers') && document.getElementById('op-notify-aud-drivers').checked) a.push('drivers');
+  if (document.getElementById('op-notify-aud-partners') && document.getElementById('op-notify-aud-partners').checked) a.push('partners');
+  return a;
+}
+function opNotifyAudienceChanged() {
+  const blk = document.getElementById('op-notify-cust-block');
+  if (blk) blk.style.display = opNotifyAudience().indexOf('customers') >= 0 ? '' : 'none';
+  opNotifyTargetChanged();
+}
 function opNotifySelectedZones() {
   return Array.from(document.querySelectorAll('#op-notify-zones input[data-zone]:checked'))
     .map(c => ({ id: c.getAttribute('data-zone'), name: c.getAttribute('data-name') }));
@@ -11860,8 +11879,11 @@ function opNotifyTargetChanged(which) {
   } else if (zs.length) allEl.checked = false;
   else allEl.checked = true;           // nothing ticked = everyone, same as before
   const sel = opNotifySelectedZones();
-  btn.textContent = allEl.checked ? '📢 Send to all customers'
-    : ('📢 Send to ' + (sel.length === 1 ? sel[0].name : sel.length + ' zones'));
+  const aud = opNotifyAudience(), parts = [];
+  if (aud.indexOf('customers') >= 0) parts.push(allEl.checked ? 'all customers' : (sel.length === 1 ? sel[0].name : sel.length + ' zones'));
+  if (aud.indexOf('drivers') >= 0) parts.push('drivers');
+  if (aud.indexOf('partners') >= 0) parts.push('partners');
+  btn.textContent = '📢 Send to ' + (parts.join(' + ') || '— pick who —');
 }
 function opSendBroadcastNotification() {
   const titleEl = document.getElementById('op-notify-title-input');
@@ -11872,12 +11894,18 @@ function opSendBroadcastNotification() {
   const body = bodyEl.value.trim();
   const image = imageEl.value.trim();
   if (!title || !body) { status.textContent = 'Please fill in both title and message.'; return; }
-  const zones = document.getElementById('op-notify-all').checked ? [] : opNotifySelectedZones();
-  const payload = { type: 'broadcast', title, body };
+  const aud = opNotifyAudience();
+  if (!aud.length) { status.textContent = 'Pick who should get it: Customers, Drivers or Partners.'; return; }
+  const zones = (aud.indexOf('customers') < 0 || document.getElementById('op-notify-all').checked) ? [] : opNotifySelectedZones();
+  const payload = { type: 'broadcast', title, body, audience: aud };
   if (image) payload.image = image;
   if (zones.length) payload.zoneIds = zones.map(z => z.id);
-  const where = zones.length ? zones.map(z => z.name).join(', ') : 'all customers';
-  if (zones.length && !confirm('Send this notification ONLY to customers in: ' + where + ' ?')) return;
+  const whereParts = [];
+  if (aud.indexOf('customers') >= 0) whereParts.push(zones.length ? zones.map(z => z.name).join(', ') : 'all customers');
+  if (aud.indexOf('drivers') >= 0) whereParts.push('drivers');
+  if (aud.indexOf('partners') >= 0) whereParts.push('partners');
+  const where = whereParts.join(' + ');
+  if (zones.length && !confirm('Send this notification to: ' + where + '\n(customers only in the zones named above) ?')) return;
   status.textContent = 'Sending...';
   fetch('https://broad-paper-6445.raise3715.workers.dev', {
     method: 'POST',
@@ -11891,7 +11919,7 @@ function opSendBroadcastNotification() {
       if (zones.length && !Array.isArray(data && data.result)) {
         status.textContent = '⚠️ Worker is not updated for zone sending — this may have gone to ALL customers. Deploy the new worker code.';
       } else if (data && data.ok === false) {
-        status.textContent = 'Send failed for some/all — ' + (zones.length ? 'zone: ' + where : 'all customers') + '. Try again.';
+        status.textContent = 'Send failed for some/all — ' + where + '. Try again.';
         return;
       } else {
         status.textContent = 'Sent to ' + where + '! ✅';
@@ -21427,6 +21455,16 @@ async function registerForOrderPushNotifications() {
       } catch (e) {
         console.error('Failed to save FCM token:', e);
       }
+      // This app must never get customer broadcasts (offers etc.): leave the customer topics, and join its own role topic (partner notifications from the Operator Panel).
+      try {
+        // retried (up to 5 times, growing gap) until the server confirms ok - a single silent failure used to leave this device on the customer topics
+        (function leaveCustomerTopics(n) {
+          fetch('https://broad-paper-6445.raise3715.workers.dev', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'unsubscribe_customer_topics', role: 'partner', token: token.value }) })
+            .then(function (r) { if (!r.ok) throw new Error('unsub ' + r.status); })
+            .catch(function () { if (n < 5) setTimeout(function () { leaveCustomerTopics(n + 1); }, 4000 * (n + 1)); });
+        })(0);
+      } catch (e) {}
     });
 
     PushNotifications.addListener('registrationError', (err) => {
@@ -21546,6 +21584,7 @@ function neshHandleBack() {
   showScreen('home');                                               // safety net
   return 'stay';
 }
+window.neshHandleBack = neshHandleBack;   // the native MainActivity calls this on the phone's back button
 function neshDoubleBackExit() {
   if (neshExitArmed) { neshExitArmed = false; return 'exit'; }
   neshExitArmed = true;
@@ -22000,13 +22039,123 @@ function opLoadVideoAds() {
 function opHomeSearch(q) {
   q = String(q || '').trim().toLowerCase();
   var cards = document.querySelectorAll('#op-section-home .op-home-card'), shown = 0;
+  function ttl(c) { var h = c.querySelector('h3'); return ((h && h.textContent) || '').toLowerCase(); }
+  // match the card NAME first; only if no card name matches, fall back to the description text
+  var byTitle = false;
+  if (q) Array.prototype.forEach.call(cards, function (c) { if (ttl(c).indexOf(q) >= 0) byTitle = true; });
   Array.prototype.forEach.call(cards, function (c) {
-    var hit = !q || (c.textContent || '').toLowerCase().indexOf(q) >= 0;
+    var hit = !q || (byTitle ? ttl(c) : (c.textContent || '').toLowerCase()).indexOf(q) >= 0;
     c.classList.toggle('op-search-hide', !hit);
     if (hit) shown++;
   });
+  if (window.opGroupsApplySearch) window.opGroupsApplySearch(q);
   var e = document.getElementById('op-home-search-empty'); if (e) e.style.display = (q && !shown) ? 'block' : 'none';
 }
+/* ---- Operator home: cards grouped into collapsible groups (cards, ids and click handlers are untouched - they are only moved) ---- */
+(function opHomeGroups() {
+  function build() {
+    var grid = document.querySelector('#op-section-home .op-home-grid');
+    if (!grid || grid.__grouped) return;
+    grid.__grouped = true;
+    var GROUPS = [
+      ['orders', '📦', 'Orders', ['orders', 'groceries-queue', 'taxi-orders', 'buses']],
+      ['reports', '📊', 'Reports & Money', ['profit', 'report', 'pay-requests', 'online-upi', 'gst', 'visits']],
+      ['shops', '🍽️', 'Shops', ['partners', 'shop-categories', 'shop-order', 'shop-zones', 'shop-deals', 'blue-tick', 'go-series', 'category-order']],
+      ['drivers', '🚚', 'Drivers', ['drivers', 'driver-sos', 'zones', 'driver-config', 'driver-posters', 'driver-shifts']],
+      ['store', '🛒', 'NESH Store & Stock', ['groceries-catalog', 'nesh-item-order', 'nesh-suggest', 'nesh-sections', 'nesh-categories', 'item-categories', 'stock-xfer', 'loyalty-store']],
+      ['pricing', '💸', 'Delivery & Pricing', ['shop-delivery', 'delivery-time', 'pricing', 'extra-km', 'rain-surge', 'taxi-fare', 'free-offers']],
+      ['marketing', '📣', 'Marketing', ['coupons', 'loyalty', 'recall', 'referral', 'trending', 'video-ads', 'app-videos', 'nesh-reels', 'home-popup', 'notify', 'notify-sched']],
+      ['pravasi', '🌍', 'Pravasi', ['pravasi-banner', 'pravasi-airports', 'pravasi-chats', 'pravasi-design', 'abroad-popup']],
+      ['settings', '⚙️', 'App Settings', ['push', 'force-update', 'login-otp', 'item-share', 'support-phone', 'support', 'deletions']],
+      ['danger', '⚠️', 'Danger Zone', ['r2-bulk', 'delete-all', 'test-location', 'switch-app']]
+    ];
+    var keyToGroup = {};
+    GROUPS.forEach(function (g) { g[3].forEach(function (k) { keyToGroup[k] = g[0]; }); });
+
+    var st = document.createElement('style');
+    st.textContent =
+      '#operator-container .op-grp{margin-top:12px;}' +
+      '#operator-container .op-grp-head{width:100%;display:flex;align-items:center;gap:10px;background:#f4faf5;color:#14532d;border:1px solid #cfe6d5;padding:14px 16px;font-family:inherit;font-size:1rem;font-weight:700;text-align:left;cursor:pointer;}' +
+      '#operator-container .op-grp-head:hover{background:#e6f4ea;border-color:#16a34a;}' +
+      '#operator-container .op-grp-title{flex:1;}' +
+      '#operator-container .op-grp-count{font-weight:500;font-size:.8rem;color:#475569;}' +
+      '#operator-container .op-grp-badge{background:#dc2626;color:#fff;font-size:.7rem;font-weight:700;padding:2px 8px;border-radius:20px;}' +
+      '#operator-container .op-grp-arrow{font-size:.9rem;color:#15803d;}' +
+      '#operator-container .op-grp-body{display:none;}' +
+      '#operator-container .op-grp.open .op-grp-body{display:grid;}' +
+      '#operator-container .op-grp-danger .op-grp-head{background:#fef2f2;border-color:#fecaca;color:#b91c1c;}' +
+      '#operator-container .op-grp-danger .op-grp-head:hover{background:#fee2e2;border-color:#f87171;}' +
+      '#operator-container .op-grp-danger .op-grp-arrow{color:#b91c1c;}' +
+      '#operator-container .op-grp-danger .op-home-card{background:#fff5f5;border-color:#fecaca;}' +
+      '#operator-container .op-grp-danger .op-home-card:hover{background:#fee2e2;border-color:#f87171;box-shadow:0 0 15px rgba(220,38,38,.15);}' +
+      '#operator-container .op-grp-danger .op-home-card h3{color:#b91c1c;}';
+    document.head.appendChild(st);
+
+    var cards = Array.prototype.slice.call(grid.querySelectorAll(':scope > .op-home-card'));
+    var buckets = {}, other = [];
+    cards.forEach(function (c) {
+      var oc = c.getAttribute('onclick') || '', m = oc.match(/opOpenSection\('([^']+)'\)/);
+      var key = m ? m[1] : (oc.indexOf('index.html') >= 0 ? 'switch-app' : '');
+      var g = keyToGroup[key];
+      if (g) (buckets[g] = buckets[g] || []).push({ c: c, k: key }); else other.push({ c: c, k: key });
+    });
+
+    var wrap = document.createElement('div'); wrap.id = 'op-groups';
+    var groupEls = [];
+    function makeGroup(id, icon, title, items, danger) {
+      if (!items || !items.length) return;
+      var g = document.createElement('div'); g.className = 'op-grp' + (danger ? ' op-grp-danger' : ''); g.dataset.grp = id;
+      var head = document.createElement('button'); head.type = 'button'; head.className = 'op-grp-head';
+      head.innerHTML = '<span>' + icon + '</span><span class="op-grp-title">' + title + ' <span class="op-grp-count">(' + items.length + ')</span></span><span class="op-grp-badge" style="display:none;"></span><span class="op-grp-arrow">▸</span>';
+      var body = document.createElement('div'); body.className = 'op-home-grid op-grp-body';
+      items.forEach(function (it) { body.appendChild(it.c); });
+      g.appendChild(head); g.appendChild(body); wrap.appendChild(g);
+      head.onclick = function () {
+        g.classList.toggle('open'); g.__manual = g.classList.contains('open');
+        head.querySelector('.op-grp-arrow').textContent = g.classList.contains('open') ? '▾' : '▸';
+      };
+      groupEls.push(g);
+    }
+    GROUPS.forEach(function (gd) {
+      if (gd[0] === 'danger' && other.length) makeGroup('other', '📁', 'Other', other, false);   // anything not listed above is never lost
+      makeGroup(gd[0], gd[1], gd[2], buckets[gd[0]], gd[0] === 'danger');
+    });
+    grid.parentNode.insertBefore(wrap, grid);
+    grid.style.display = 'none';
+
+    // red count on each group title = sum of the red badges of its cards (Orders, Restaurant Partners, SOS ...)
+    function refreshBadges() {
+      groupEls.forEach(function (g) {
+        var n = 0;
+        Array.prototype.forEach.call(g.querySelectorAll('.op-home-badge'), function (b) {
+          if (b.style.display === 'none' || !(b.textContent || '').trim()) return;
+          n += parseInt(b.textContent, 10) || 1;
+        });
+        var gb = g.querySelector('.op-grp-badge');
+        gb.textContent = n > 99 ? '99+' : String(n); gb.style.display = n ? '' : 'none';
+      });
+    }
+    var mo = new MutationObserver(refreshBadges);
+    groupEls.forEach(function (g) { mo.observe(g.querySelector('.op-grp-body'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style'] }); });
+    refreshBadges();
+
+    // search: open the groups that have a match, hide the others; clearing the search puts them back
+    window.opGroupsApplySearch = function (q) {
+      groupEls.forEach(function (g) {
+        var arrow = g.querySelector('.op-grp-arrow');
+        if (q) {
+          var hit = g.querySelectorAll('.op-home-card:not(.op-search-hide)').length > 0;
+          g.style.display = hit ? '' : 'none';
+          g.classList.toggle('open', hit); arrow.textContent = hit ? '▾' : '▸';
+        } else {
+          g.style.display = '';
+          var open = !!g.__manual; g.classList.toggle('open', open); arrow.textContent = open ? '▾' : '▸';
+        }
+      });
+    };
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build); else build();
+})();
 /* ---- GROCERIES LOYALTY REWARD (operator) ---- app_config/loyaltyStore = { on, ordersNeeded, title, rewardType, type, value, maxDiscount, minOrder, productName, itemKey, qty, ts } */
 function opLsMsg(t) { var e = document.getElementById('op-ls-status'); if (e) e.textContent = t || ''; }
 function opLsTypeUi() {
@@ -22553,9 +22702,10 @@ async function opRcSend(x, btn, dateEl) {
   var num = opRcWaNumber(x.phone); if (num.length < 10) { alert('This customer number looks invalid: ' + x.phone); return; }
   var text = opRcFull(tpl, x.name, opRcType);
   var waUrl = 'https://wa.me/' + num + '?text=' + encodeURIComponent(text);
-  // Android: force WhatsApp BUSINESS (package com.whatsapp.w4b); if it is not installed, falls back to the normal wa.me link. Other devices: wa.me as before.
-  if (/Android/i.test(navigator.userAgent || '')) {
-    window.location.href = 'intent://send?phone=' + num + '&text=' + encodeURIComponent(text) + '#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=' + encodeURIComponent(waUrl) + ';end';
+  // Android APK: open WhatsApp BUSINESS through the native WaBusiness plugin (WaBusinessPlugin.java). If the plugin is not in the APK yet, or Business is not installed, fall back to the normal wa.me link (works as before).
+  var capP = window.Capacitor && window.Capacitor.Plugins;
+  if (capP && capP.WaBusiness) {
+    capP.WaBusiness.open({ phone: num, text: text }).catch(function () { window.open(waUrl, '_blank'); });
   } else {
     window.open(waUrl, '_blank');   // opened right in the tap so the browser allows it
   }
