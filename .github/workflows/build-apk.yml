@@ -1175,6 +1175,7 @@ jobs:
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import androidx.activity.OnBackPressedCallback;
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
@@ -1182,8 +1183,27 @@ jobs:
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(RingControlPlugin.class);
                   registerPlugin(ApkInstallerPlugin.class);
+                  registerPlugin(WaBusinessPlugin.class);
                   registerPlugin(DriverTrackingPlugin.class);
                   super.onCreate(savedInstanceState);
+
+                  // BACK BUTTON: never close the whole app. The page (partner.html) decides what
+                  // back means (close popup / previous screen). Only when there is nothing left
+                  // to go back to, the app goes to the background (like WhatsApp), never closes.
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          try {
+                              getBridge().getWebView().evaluateJavascript(
+                                  "(function(){try{return (typeof window.neshHandleBack==='function')?window.neshHandleBack():'exit';}catch(e){return 'exit';}})()",
+                                  value -> {
+                                      if (value == null || value.contains("exit")) moveTaskToBack(true);
+                                  });
+                          } catch (Exception e) {
+                              moveTaskToBack(true);
+                          }
+                      }
+                  });
 
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       NotificationManager manager = getSystemService(NotificationManager.class);
@@ -1563,6 +1583,44 @@ jobs:
               public void releaseLockScreen(PluginCall call) {
                   if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).releaseOverLockScreenFromJs();
                   call.resolve();
+              }
+          }
+          EOF
+
+          cat > "$PKG_PATH/WaBusinessPlugin.java" << 'EOF'
+          package com.yourcompany.neshapp;
+
+          import android.content.ActivityNotFoundException;
+          import android.content.Intent;
+          import android.net.Uri;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          // Recall Customers (partner.html): opens a customer's chat directly in
+          // WhatsApp BUSINESS (com.whatsapp.w4b) with the message filled in.
+          // If Business is not installed it rejects and partner.html falls back to
+          // the normal wa.me link.
+          @CapacitorPlugin(name = "WaBusiness")
+          public class WaBusinessPlugin extends Plugin {
+              @PluginMethod
+              public void open(PluginCall call) {
+                  String phone = call.getString("phone", "");
+                  String text = call.getString("text", "");
+                  try {
+                      Uri uri = Uri.parse("https://wa.me/" + phone + "?text=" + Uri.encode(text));
+                      Intent i = new Intent(Intent.ACTION_VIEW, uri);
+                      i.setPackage("com.whatsapp.w4b");
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(i);
+                      JSObject ret = new JSObject();
+                      ret.put("opened", "business");
+                      call.resolve(ret);
+                  } catch (ActivityNotFoundException e) {
+                      call.reject("WhatsApp Business is not installed");
+                  }
               }
           }
           EOF
