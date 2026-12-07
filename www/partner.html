@@ -2127,6 +2127,11 @@ window.neshSaveXlsx = function (wb, filename) {
           <h3>Groceries Reward</h3>
           <p>After N Groceries orders: coupon or free item (Groceries only)</p>
         </div>
+        <div class="op-home-card" onclick="opOpenSection('recall')">
+          <div class="op-home-icon">📲</div>
+          <h3>Recall Customers</h3>
+          <p>WhatsApp a message to customers who ordered before — name added automatically, last-sent date is saved</p>
+        </div>
         <div class="op-home-card" onclick="opOpenSection('referral')">
           <div class="op-home-icon">🎁</div>
           <h3>Refer &amp; Earn</h3>
@@ -3263,6 +3268,63 @@ window.neshSaveXlsx = function (wb, filename) {
         </div>
         <p class="op-note" id="op-loy-nstatus" style="margin:8px 0 0;"></p>
         <div id="op-loy-nlist" style="margin-top:8px;color:#15803d;font-size:.85rem;line-height:1.7;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RECALL CUSTOMERS — Oracle server (api.neshapp.in /operator/recall/*): message, customer list (name, phone, last order date) and last-sent date all live there, not in Firebase -->
+  <div class="op-section" id="op-section-recall">
+    <div class="op-section-header">
+      <button class="op-back-btn" onclick="opOpenSection('home')">←</button>
+      <h2>Recall Customers</h2>
+    </div>
+    <div class="op-section-body">
+      <p class="op-note">Write the message once. Use <b>{name}</b> where the customer's first name should come. Tap <b>Send</b> next to a customer — WhatsApp opens with the message ready (their name filled in, and the Android / iPhone app links added at the end automatically) and you just press send. The date you sent is saved against that customer.</p>
+      <p class="op-note" style="font-weight:600;margin:0 0 4px;">📩 Message for customers who ordered before</p>
+      <textarea id="op-rc-text" rows="5" maxlength="900" style="width:100%;box-sizing:border-box;background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;resize:vertical;"></textarea>
+      <div style="margin:8px 0 14px;">
+        <button type="button" class="op-btn op-btn-push" onclick="opRcSaveTpl('ordered')">💾 Save message</button>
+        <span class="op-note" id="op-rc-tplstatus" style="display:inline;margin-left:8px;"></span>
+      </div>
+      <p class="op-note" id="op-rc-preview" style="margin:0 0 14px;padding:8px;border:1px dashed #cfe6d5;white-space:pre-wrap;"></p>
+      <p class="op-note" style="font-weight:600;margin:0 0 4px;">🆕 Message for customers who have NEVER ordered</p>
+      <textarea id="op-rc-text2" rows="4" maxlength="900" style="width:100%;box-sizing:border-box;background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;resize:vertical;"></textarea>
+      <div style="margin:8px 0 14px;">
+        <button type="button" class="op-btn op-btn-push" onclick="opRcSaveTpl('never')">💾 Save message</button>
+        <span class="op-note" id="op-rc-tplstatus2" style="display:inline;margin-left:8px;"></span>
+      </div>
+      <p class="op-note" id="op-rc-preview2" style="margin:0 0 14px;padding:8px;border:1px dashed #cfe6d5;white-space:pre-wrap;"></p>
+      <div style="padding:12px;border:1px dashed #cfe6d5;margin-bottom:14px;">
+        <h2 style="margin:0 0 6px;">📥 Bring in old customers (one time)</h2>
+        <p class="op-note">Customers who ordered long ago are only in Firebase. This reads them from Firebase <b>once</b>, in small batches, and saves only their name, number, order count and last order date on the Oracle server (also people who registered but never ordered, for the "Never ordered" list). After that the list never touches Firebase. Safe to run again — it only adds or updates, never duplicates.</p>
+        <button type="button" class="op-btn op-btn-push" id="op-rc-import-btn" onclick="opRcImport()">📥 Import old customers</button>
+        <p class="op-note" id="op-rc-import-status" style="margin:8px 0 0;"></p>
+      </div>
+      <div style="padding:12px;border:1px solid #cfe6d5;">
+        <h2 style="margin:0 0 6px;">👥 Customers</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:8px;">
+          <button type="button" class="op-btn" onclick="opRcLoad()">🔄 Load / Refresh</button>
+          <select id="op-rc-type" onchange="opRcTypeChanged()" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;">
+            <option value="ordered">🛒 Ordered before</option>
+            <option value="never">🆕 Never ordered</option>
+          </select>
+          <select id="op-rc-zone" onchange="opRcLoad()" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;"><option value="all">📍 All zones</option></select>
+          <input type="text" id="op-rc-search" placeholder="Search name or number" oninput="opRcSearchSoon()" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;flex:1 1 160px;min-width:140px;">
+          <select id="op-rc-f1" onchange="opRcLoad()" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;">
+            <option value="all">Last order: any time</option>
+            <option value="7">Last order 7+ days ago</option>
+            <option value="15">Last order 15+ days ago</option>
+            <option value="30">Last order 30+ days ago</option>
+          </select>
+          <select id="op-rc-f2" onchange="opRcLoad()" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;">
+            <option value="all">Recall: all</option>
+            <option value="never">Never recalled</option>
+            <option value="7">Not recalled in 7 days</option>
+            <option value="sent">Already recalled</option>
+          </select>
+        </div>
+        <p class="op-note" id="op-rc-status" style="margin:0 0 8px;">Tap "Load / Refresh" to see the customers.</p>
+        <div id="op-rc-list" style="color:#15803d;font-size:.85rem;line-height:1.7;"></div>
       </div>
     </div>
   </div>
@@ -10990,6 +11052,7 @@ function opOpenSection(name) {
   if (name === 'coupons') { opCpnBuildShops(); try { opCpnEditReset(false); } catch (e) {} opLoadZoneNames().then(function () { opCpnBuildZones(); opLoadCoupons(); }); }
   if (name === 'loyalty') { opLoyBuildShops(); opLoyLoad(); opLoyLoadClaims(); opLoyLoadNudge(); }
   if (name === 'loyalty-store') { opLsRenderItemSelect(); opLsLoad(); }
+  if (name === 'recall') opRcInit();
   if (name === 'referral') opRefLoad();
   if (name === 'notify') { opLoadPosters(); opRenderNotifyZones(); }
   if (name === 'notify-sched') opNsLoad();
@@ -22330,6 +22393,172 @@ function opLoyDelete() {
   var fb = window.fb; if (!fb) return;
   if (!confirm('Remove the loyalty reward? Customers will no longer see it.')) return;
   fb.remove(fb.ref(fb.db, 'app_config/loyalty')).then(function () { opLoyMsg('Removed.'); }).catch(function (e) { opLoyMsg('Error: ' + ((e && e.message) || '')); });
+}
+
+/* ---- RECALL CUSTOMERS (operator) — Oracle server only, nothing is read from or written to Firebase (zone NAMES come from the small zone list the panel already loads) ----
+   GET/PUT /operator/recall/template?kind=ordered|never  { text }
+   GET /operator/recall/customers?type=ordered|never&zone=all|<zoneId>&q=&minDays=&recall=all|never|7|sent&limit=200  -> { total, customers:[{ phone, name, orders, lastOrderAt, recallAt, zones }] }
+   POST /operator/recall/sent { phone, text }  -> { recallAt }                                                                                      */
+var opRcRows = [], opRcTotal = 0, opRcTimer = null, opRcType = 'ordered';
+var OP_RC_DEFAULT = 'ഹായ് {name}! 👋 കുറച്ചു ദിവസമായല്ലോ ഓർഡർ ചെയ്തിട്ട്. NESH-ൽ ഇപ്പോൾ നല്ല ഓഫറുകൾ ഉണ്ട് — ഇന്ന് തന്നെ ഓർഡർ ചെയ്യൂ! 🛵';
+var OP_RC_DEFAULT2 = 'ഹായ് {name}! 👋 NESH-ലേക്ക് സ്വാഗതം! ഫുഡും ഗ്രോസറിയും വേഗത്തിൽ വീട്ടിൽ എത്തും — ആദ്യ ഓർഡർ ഇന്ന് തന്നെ ചെയ്തു നോക്കൂ! 🛵';
+async function opRcApi(method, path, body) {
+  const tok = neshOpToken();
+  if (!tok) throw new Error('Not connected to the Oracle server. Log out of the operator panel and log in again.');
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const opt = { method, headers: { 'Authorization': 'Bearer ' + tok }, signal: ctl.signal };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    const r = await fetch(NESH_API + '/operator/recall' + path, opt);
+    if (r.status === 401) { try { localStorage.removeItem('nesh_op_token'); } catch (e) {} neshOpForceLogout(); throw new Error('Session expired - log in again.'); }
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    if (r.status === 404) throw new Error('The Oracle server does not have the Recall feature yet (add the recall endpoints on the server).');
+    if (!r.ok) throw new Error(j && j.error ? 'Server did not accept it (' + j.error + ')' : 'Server error ' + r.status);
+    return j;
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('Server did not answer. Try again.');
+    if (e instanceof TypeError) throw new Error('Cannot reach the server (check internet / server CORS).');
+    throw e;
+  } finally { clearTimeout(tm); }
+}
+function opRcWaNumber(ph) { var d = String(ph || '').replace(/\D/g, ''); if (d.length === 10) d = '91' + d; return d; }
+function opRcBuild(tpl, name) {
+  var first = String(name || '').trim().split(/\s+/)[0] || 'Friend';
+  return String(tpl || '').replace(/\{name\}/gi, first);
+}
+// App links added automatically at the end of every recall message (so they never need to be typed in the message box)
+var OP_RC_LINK_ANDROID = 'https://neshapp.in/app', OP_RC_LINK_IPHONE = 'https://neshapp.in';
+function opRcFooter(type) {
+  var head = '👇 ഓർഡർ ചെയ്യാൻ ആപ്പ് തുറക്കൂ:';   // same for everyone (no 'download' wording)
+  return head + '\n🤖 Android: ' + OP_RC_LINK_ANDROID + '\n🍎 iPhone: ' + OP_RC_LINK_IPHONE;
+}
+function opRcFull(tpl, name, type) { return opRcBuild(tpl, name) + '\n\n' + opRcFooter(type); }
+function opRcDate(ms) { return new Date(ms).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+function opRcPreview() {
+  [['op-rc-text', 'op-rc-preview', 'ordered'], ['op-rc-text2', 'op-rc-preview2', 'never']].forEach(function (x) {
+    var t = document.getElementById(x[0]), p = document.getElementById(x[1]); if (!t || !p) return;
+    p.textContent = 'Preview (app links are added automatically):\n' + opRcFull(t.value, 'Ashraf Ali', x[2]);
+  });
+}
+function opRcZoneName(id) { var z = (typeof opPosterZones !== 'undefined' ? opPosterZones : []).find(function (x) { return x.id === id; }); return z ? z.name : id; }
+function opRcBuildZones() {
+  var sel = document.getElementById('op-rc-zone'); if (!sel) return;
+  var keep = sel.value; sel.innerHTML = '<option value="all">📍 All zones</option>';
+  (typeof opPosterZones !== 'undefined' ? opPosterZones : []).forEach(function (z) {
+    var o = document.createElement('option'); o.value = z.id; o.textContent = '📍 ' + z.name; sel.appendChild(o);
+  });
+  if (keep && sel.querySelector('option[value="' + keep.replace(/"/g, '') + '"]')) sel.value = keep;
+}
+async function opRcInit() {
+  ['op-rc-text', 'op-rc-text2'].forEach(function (id, n) {
+    var t = document.getElementById(id);
+    if (t && !t.__rcBound) { t.__rcBound = true; t.addEventListener('input', opRcPreview); }
+    if (t && !t.value) t.value = n ? OP_RC_DEFAULT2 : OP_RC_DEFAULT;
+  });
+  opRcPreview(); opRcImportUi(); opRcBuildZones();
+  try { if (typeof opPosterZones !== 'undefined' && !opPosterZones.length) opLoadZoneNames().then(opRcBuildZones); } catch (e) {}
+  try {
+    var a = await opRcApi('GET', '/template?kind=ordered'), b = await opRcApi('GET', '/template?kind=never');
+    if (a && a.text) document.getElementById('op-rc-text').value = a.text;
+    if (b && b.text) document.getElementById('op-rc-text2').value = b.text;
+    opRcPreview();
+  } catch (e) { var st = document.getElementById('op-rc-tplstatus'); if (st) st.textContent = e.message; }
+}
+async function opRcSaveTpl(kind) {
+  kind = kind === 'never' ? 'never' : 'ordered';
+  var st = document.getElementById(kind === 'never' ? 'op-rc-tplstatus2' : 'op-rc-tplstatus'), text = document.getElementById(kind === 'never' ? 'op-rc-text2' : 'op-rc-text').value.trim();
+  if (!text) { st.textContent = 'Write a message first.'; return; }
+  try { await opRcApi('PUT', '/template?kind=' + kind, { text: text }); st.textContent = 'Saved ✅'; setTimeout(function () { st.textContent = ''; }, 3000); }
+  catch (e) { st.textContent = e.message; }
+}
+function opRcTypeChanged() {
+  opRcType = document.getElementById('op-rc-type').value === 'never' ? 'never' : 'ordered';
+  document.getElementById('op-rc-f1').style.display = opRcType === 'never' ? 'none' : '';
+  opRcLoad();
+}
+function opRcSearchSoon() { clearTimeout(opRcTimer); opRcTimer = setTimeout(opRcLoad, 450); }
+async function opRcLoad() {
+  var st = document.getElementById('op-rc-status'), list = document.getElementById('op-rc-list');
+  st.textContent = 'Loading customers...';
+  var q = document.getElementById('op-rc-search').value.trim(), f1 = document.getElementById('op-rc-f1').value, f2 = document.getElementById('op-rc-f2').value;
+  var zone = document.getElementById('op-rc-zone').value, type = opRcType;
+  var qs = '?limit=200&type=' + type + '&zone=' + encodeURIComponent(zone) + '&q=' + encodeURIComponent(q) + '&minDays=' + (type === 'never' || f1 === 'all' ? 0 : Number(f1)) + '&recall=' + encodeURIComponent(f2);
+  try {
+    var j = await opRcApi('GET', '/customers' + qs);
+    opRcRows = j.customers || []; opRcTotal = Number(j.total) || opRcRows.length; opRcRender();
+  } catch (e) { st.textContent = e.message; list.innerHTML = ''; }
+}
+function opRcRender() {
+  var list = document.getElementById('op-rc-list'), st = document.getElementById('op-rc-status'); if (!list) return;
+  st.textContent = opRcTotal + ' customer' + (opRcTotal === 1 ? '' : 's') + ' match' + (opRcTotal > opRcRows.length ? ' — showing first ' + opRcRows.length + ', use search/filters to narrow' : '');
+  list.innerHTML = '';
+  opRcRows.forEach(function (x) {
+    var row = document.createElement('div'); row.style.cssText = 'border-bottom:1px solid #cfe6d5;padding:8px 0;';
+    var a = document.createElement('div');
+    a.innerHTML = '<b>' + escapeHtml(x.name || 'Customer') + '</b> · 📱 ' + escapeHtml(x.phone) + (x.orders ? ' · 🛒 ' + Number(x.orders) + ' order' + (Number(x.orders) === 1 ? '' : 's') : '');
+    var b = document.createElement('div'); b.className = 'op-note'; b.style.margin = '2px 0';
+    var zn = (x.zones || []).map(opRcZoneName).join(', ');
+    b.textContent = (opRcType === 'never' ? 'Never ordered' : 'Last order: ' + (x.lastOrderAt ? opRcDate(Number(x.lastOrderAt)) : '—')) + (zn ? ' · 📍 ' + zn : '');
+    var c = document.createElement('div'); c.className = 'op-note'; c.style.margin = '2px 0 4px';
+    c.textContent = x.recallAt ? '📩 Last message sent: ' + opRcDate(Number(x.recallAt)) : 'No message sent yet';
+    var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'op-btn op-btn-push';
+    btn.style.cssText = 'background:#25D366;color:#fff;border-color:#25D366;';
+    btn.textContent = x.recallAt ? '💬 Send again on WhatsApp' : '💬 Send on WhatsApp';
+    btn.onclick = function () { opRcSend(x, btn, c); };
+    row.appendChild(a); row.appendChild(b); row.appendChild(c); row.appendChild(btn); list.appendChild(row);
+  });
+}
+function opRcImportUi() {
+  var st = document.getElementById('op-rc-import-status'), btn = document.getElementById('op-rc-import-btn'), done = 0;
+  try { done = Number(localStorage.getItem('nesh_rc_imported2')) || 0; } catch (e) {}
+  if (!btn) return;
+  if (done) { btn.disabled = true; btn.textContent = '✅ Old customers already imported'; if (st && !st.textContent) st.textContent = 'Imported on ' + opRcDate(done) + ' from this phone/computer. Nothing more to do — Firebase is not used any more.'; }
+  else { btn.disabled = false; btn.textContent = '📥 Import old customers'; }
+}
+// One-time import of past customers: Firebase REST, 400 customers per request (keys in order), only name + order dates kept, sent to Oracle.
+async function opRcImport() {
+  var st = document.getElementById('op-rc-import-status'), btn = document.getElementById('op-rc-import-btn');
+  try { if (localStorage.getItem('nesh_rc_imported2')) { opRcImportUi(); return; } } catch (e) {}
+  if (!confirm('Read all past customers from Firebase ONE time and save them on the Oracle server?\n\nThis uses Firebase download once (more customers = more data). Do it only once.')) return;
+  btn.disabled = true;
+  var base = 'https://texi-and-food-default-rtdb.firebaseio.com/customers.json', last = '', seen = 0, saved = 0, ordered = 0;
+  try {
+    for (var guard = 0; guard < 400; guard++) {
+      var url = base + '?orderBy=%22%24key%22&limitToFirst=400' + (last ? '&startAt=' + encodeURIComponent(JSON.stringify(last)) : '');
+      var res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error('Firebase said ' + res.status + (res.status === 401 || res.status === 403 ? ' (read not allowed from the panel)' : ''));
+      var data = await res.json() || {}, keys = Object.keys(data).filter(function (k) { return k !== last; });
+      if (!keys.length) break;
+      var rows = [];
+      keys.forEach(function (ph) {
+        var c = data[ph] || {}, oi = c.orderIndex, ks = [], lastAt = 0;
+        if (oi && typeof oi === 'object') { ks = Object.keys(oi); ks.forEach(function (k) { var t = Number(oi[k] && oi[k].createdAt) || 0; if (t > lastAt) lastAt = t; }); }
+        if (ks.length) ordered++;
+        rows.push({ phone: ph, name: String(c.name || '').slice(0, 60), orders: ks.length, lastOrderAt: lastAt });   // orders 0 = registered but never ordered
+      });
+      seen += keys.length; last = keys[keys.length - 1];
+      if (rows.length) { await opRcApi('POST', '/import', { rows: rows }); saved += rows.length; }
+      data = null;
+      st.textContent = 'Checked ' + seen + ' customers · saved ' + saved + '...';
+      if (keys.length < 399) break;
+    }
+    st.textContent = 'Done ✅ ' + saved + ' customers saved on Oracle (' + ordered + ' have ordered, ' + (saved - ordered) + ' never ordered). Tap Load / Refresh below.';
+    try { localStorage.setItem('nesh_rc_imported2', String(Date.now())); } catch (e) {}
+  } catch (e) { st.textContent = '❌ Stopped after ' + saved + ' saved: ' + ((e && e.message) || 'error') + '. You can run it again.'; }
+  btn.disabled = false; opRcImportUi();
+}
+async function opRcSend(x, btn, dateEl) {
+  var tpl = document.getElementById(opRcType === 'never' ? 'op-rc-text2' : 'op-rc-text').value.trim();
+  if (!tpl) { alert('Write the message first.'); return; }
+  var num = opRcWaNumber(x.phone); if (num.length < 10) { alert('This customer number looks invalid: ' + x.phone); return; }
+  var text = opRcFull(tpl, x.name, opRcType);
+  window.open('https://wa.me/' + num + '?text=' + encodeURIComponent(text), '_blank');   // opened right in the tap so the browser allows it
+  try {
+    var j = await opRcApi('POST', '/sent', { phone: x.phone, text: text });
+    x.recallAt = Number(j && j.recallAt) || Date.now();
+    dateEl.textContent = '📩 Last message sent: ' + opRcDate(x.recallAt);
+    btn.textContent = '💬 Send again on WhatsApp';
+  } catch (e) { dateEl.textContent = '⚠️ Could not save the sent date: ' + e.message; }
 }
 
 /* ---- COUPONS (operator) ----
