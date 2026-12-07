@@ -22423,13 +22423,13 @@ async function opRcApi(method, path, body) {
 }
 function opRcWaNumber(ph) { var d = String(ph || '').replace(/\D/g, ''); if (d.length === 10) d = '91' + d; return d; }
 function opRcBuild(tpl, name) {
-  var first = String(name || '').trim().split(/\s+/)[0] || 'Friend';
-  return String(tpl || '').replace(/\{name\}/gi, first);
+  var full = String(name || '').trim().replace(/\s+/g, ' ') || 'Friend';   // full name
+  return String(tpl || '').replace(/\{name\}/gi, function () { return full; });
 }
 // App links added automatically at the end of every recall message (so they never need to be typed in the message box)
 var OP_RC_LINK_ANDROID = 'https://neshapp.in/app', OP_RC_LINK_IPHONE = 'https://neshapp.in';
 function opRcFooter(type) {
-  var head = '👇 ഓർഡർ ചെയ്യാൻ ആപ്പ് തുറക്കൂ:';   // same for everyone (no 'download' wording)
+  var head = '👇 ലിങ്ക്:';   // same for everyone (no 'download' wording)
   return head + '\n🤖 Android: ' + OP_RC_LINK_ANDROID + '\n🍎 iPhone: ' + OP_RC_LINK_IPHONE;
 }
 function opRcFull(tpl, name, type) { return opRcBuild(tpl, name) + '\n\n' + opRcFooter(type); }
@@ -22552,7 +22552,13 @@ async function opRcSend(x, btn, dateEl) {
   if (!tpl) { alert('Write the message first.'); return; }
   var num = opRcWaNumber(x.phone); if (num.length < 10) { alert('This customer number looks invalid: ' + x.phone); return; }
   var text = opRcFull(tpl, x.name, opRcType);
-  window.open('https://wa.me/' + num + '?text=' + encodeURIComponent(text), '_blank');   // opened right in the tap so the browser allows it
+  var waUrl = 'https://wa.me/' + num + '?text=' + encodeURIComponent(text);
+  // Android: force WhatsApp BUSINESS (package com.whatsapp.w4b); if it is not installed, falls back to the normal wa.me link. Other devices: wa.me as before.
+  if (/Android/i.test(navigator.userAgent || '')) {
+    window.location.href = 'intent://send?phone=' + num + '&text=' + encodeURIComponent(text) + '#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=' + encodeURIComponent(waUrl) + ';end';
+  } else {
+    window.open(waUrl, '_blank');   // opened right in the tap so the browser allows it
+  }
   try {
     var j = await opRcApi('POST', '/sent', { phone: x.phone, text: text });
     x.recallAt = Number(j && j.recallAt) || Date.now();
