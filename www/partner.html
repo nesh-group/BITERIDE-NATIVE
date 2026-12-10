@@ -11907,22 +11907,33 @@ function opSendBroadcastNotification() {
   const where = whereParts.join(' + ');
   if (zones.length && !confirm('Send this notification to: ' + where + '\n(customers only in the zones named above) ?')) return;
   status.textContent = 'Sending...';
-  fetch('https://broad-paper-6445.raise3715.workers.dev', {
+  // Customers go through the Oracle server (same rich notification as Timed): saved as a one-time schedule for the next minute (IST).
+  // Drivers / partners still go through the Worker, as before.
+  const _custViaOracle = aud.indexOf('customers') >= 0;
+  const _restAud = aud.filter(a => a !== 'customers');
+  let _oraclePromise = Promise.resolve(true);
+  if (_custViaOracle) {
+    const _ist = new Date(Date.now() + 330 * 60000 + 60000);
+    const _hh = String(_ist.getUTCHours()).padStart(2, '0'), _mm = String(_ist.getUTCMinutes()).padStart(2, '0');
+    const _sch = { title, body, image_url: image, send_time: _hh + ':' + _mm, once_date: _ist.toISOString().slice(0, 10), days: 'daily', important: true, enabled: true, zones: zones.length ? zones.map(z => z.id).join(',') : 'all' };
+    _oraclePromise = opNsApi('POST', '/schedules', _sch).then(() => true).catch(e => { status.textContent = 'Oracle: ' + e.message; return false; });
+  }
+  const _workerPromise = (_custViaOracle && !_restAud.length) ? Promise.resolve({ ok: true }) : fetch('https://broad-paper-6445.raise3715.workers.dev', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-    .then(res => res.json().catch(() => ({})))
-    .then(data => {
+    body: JSON.stringify(Object.assign({}, payload, { audience: _custViaOracle ? _restAud : aud })),
+  }).then(res => res.json().catch(() => ({})));
+  Promise.all([_oraclePromise, _workerPromise]).then(([oraOk, data]) => {
+      if (!oraOk) return;
       // A zone send must come back as a per-topic list; if not, the worker is still the old version
       // (old worker ignores zoneIds and sends to everyone) — tell the operator clearly.
-      if (zones.length && !Array.isArray(data && data.result)) {
+      if (!_custViaOracle && zones.length && !Array.isArray(data && data.result)) {
         status.textContent = '⚠️ Worker is not updated for zone sending — this may have gone to ALL customers. Deploy the new worker code.';
       } else if (data && data.ok === false) {
         status.textContent = 'Send failed for some/all — ' + where + '. Try again.';
         return;
       } else {
-        status.textContent = 'Sent to ' + where + '! ✅';
+        status.textContent = 'Sent to ' + where + '! ✅' + (_custViaOracle ? ' (customers: goes out within about 1 minute)' : '');
       }
       if (window.opNotifImgId && image && image === window.opNotifImgUrl) {
         try { window.fb.update(window.fb.ref(window.fb.db, 'notif_images/' + window.opNotifImgId), { expiresAt: Date.now() + 24 * 3600000, sent: true }); } catch (e3) {}
