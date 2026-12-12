@@ -188,6 +188,19 @@ window.neshSaveXlsx = function (wb, filename) {
     padding:12px 14px; border:none; border-radius:10px; background:var(--leaf);
     color:var(--cloud); font-size:12px; font-weight:600; white-space:nowrap; cursor:pointer;
   }
+  #acct-map-ov{ position:fixed; inset:0; z-index:100000; background:#0b1220; display:none; flex-direction:column; }
+  #acct-map-ov.show{ display:flex; }
+  #acct-map-ov .am-head{ display:flex; align-items:center; gap:8px; padding:12px 14px; color:#fff; font:700 15px/1.2 Inter,sans-serif; }
+  #acct-map-ov .am-head b{ flex:1; }
+  #acct-map-ov .am-x{ border:0; width:34px; height:34px; border-radius:50%; background:rgba(255,255,255,.14); color:#fff; font-size:16px; cursor:pointer; }
+  #acct-map-ov #acct-map{ flex:1; min-height:200px; }
+  #acct-map-ov .am-foot{ padding:10px 14px calc(12px + env(safe-area-inset-bottom,0px)); background:#111a2e; color:#dbe4f5; }
+  #acct-map-ov .am-coord{ font:600 12.5px/1.3 Inter,sans-serif; margin:0 0 8px; text-align:center; }
+  #acct-map-ov .am-row{ display:flex; gap:8px; }
+  #acct-map-ov .am-row button{ flex:1; border:0; border-radius:12px; padding:13px 8px; font:700 13.5px/1 Inter,sans-serif; cursor:pointer; color:#fff; background:#2F80ED; }
+  #acct-map-ov .am-row button.alt{ background:#3a4766; }
+  #acct-map-ov .am-row button.ok{ background:#1FAF55; }
+  #acct-map-ov .am-sat{ position:absolute; right:12px; top:62px; z-index:1000; border:0; border-radius:10px; padding:9px 11px; background:#fff; color:#111; font:700 12px/1 Inter,sans-serif; box-shadow:0 2px 8px rgba(0,0,0,.35); cursor:pointer; }
   .row-flex{ display:flex; align-items:center; gap:8px; }
   .flex-1{ flex:1; }
   .error-text{ color:var(--chili); font-size:13px; margin:0; }
@@ -1389,7 +1402,12 @@ window.neshSaveXlsx = function (wb, filename) {
         </div>
         <button type="button" class="gps-btn" id="account-gps-btn">Use GPS</button>
       </div>
-      <p class="hint-text" style="margin-bottom:12px;">Updates where customers see you on the map and how delivery distance is calculated.</p>
+      <button type="button" class="gps-btn" id="account-map-btn" style="width:100%; margin-bottom:10px; background:#2F80ED;">🗺️ Choose on map</button>
+      <div class="field" style="margin-bottom:8px;">
+        <input id="account-loc-paste" type="text" placeholder="Or paste a Google Maps link / lat, lng" autocomplete="off" />
+      </div>
+      <p class="hint-text" id="account-loc-msg" style="margin-bottom:8px;"></p>
+      <p class="hint-text" style="margin-bottom:12px;">Updates where customers see you on the map and how delivery distance is calculated. After changing, tap <b>Save Location</b>.</p>
       <button class="btn-primary" id="account-location-save-btn" style="margin-bottom:8px;">Save Location</button>
     </div>
 
@@ -2393,6 +2411,7 @@ window.neshSaveXlsx = function (wb, filename) {
     </div>
     <div class="op-section-body">
       <p class="op-note" style="margin-bottom:10px;">Customers see these reels as <b>NESH</b> with the NESH logo and a blue tick. A reel stays until you delete it here. Max 60 seconds, 90 MB.</p>
+      <div style="display:flex;gap:16px;margin:0 0 10px;font-size:14px;"><label style="display:flex;align-items:center;gap:6px;"><input type="radio" name="nr-kind" value="reel" checked onchange="nrKindChanged()"> <span><b>Reel</b> (stays until deleted)</span></label><label style="display:flex;align-items:center;gap:6px;"><input type="radio" name="nr-kind" value="story" onchange="nrKindChanged()"> <span><b>Story</b> (24 hours)</span></label></div>
       <label for="nr-file" class="op-btn op-btn-push" style="display:block;text-align:center;cursor:pointer;margin:0 0 10px;">🎞️ Choose video</label>
       <input id="nr-file" type="file" accept="video/*" style="display:none;" />
       <input id="nr-text" type="text" maxlength="100" placeholder="Text on the reel (optional)" style="width:100%;box-sizing:border-box;padding:10px;margin:0 0 10px;font-family:inherit;font-size:.95rem;" />
@@ -2403,6 +2422,8 @@ window.neshSaveXlsx = function (wb, filename) {
       <button type="button" class="op-btn op-btn-push" id="nr-btn" style="display:none;width:100%;margin:0 0 14px;" onclick="nrPost()">Upload NESH reel</button>
       <h3 style="margin:14px 0 8px;">NESH reels</h3>
       <div id="nr-list"><p class="op-note">Loading...</p></div>
+      <h3 style="margin:18px 0 8px;">NESH live stories</h3>
+      <div id="nr-st-list"><p class="op-note">Loading...</p></div>
     </div>
   </div>
 
@@ -4347,6 +4368,14 @@ window.neshSaveXlsx = function (wb, filename) {
       <div class="op-mc-row"><b>Type:</b> <span id="op-pm-type"></span></div>
       <div class="op-mc-row"><b>Address:</b> <span id="op-pm-address"></span></div>
       <div style="margin:8px 0 12px; padding:10px; border:1px solid #cfe6d5;">
+        <div class="op-mc-row"><b>📍 Shop location:</b> <span id="op-pm-loc-cur">—</span> <a id="op-pm-loc-view" target="_blank" rel="noopener" style="display:none;">View on map</a></div>
+        <div class="op-search-box" style="margin-bottom:6px;">
+          <input type="text" id="op-pm-loc-input" placeholder="Paste Google Maps link or lat, lng" autocomplete="off" oninput="opShopLocInput('op-pm-loc-input','op-pm-loc-status')">
+        </div>
+        <button type="button" class="op-btn op-btn-push" id="op-pm-loc-save-btn" onclick="opSavePartnerLocation()">💾 Save location</button>
+        <p class="op-note" id="op-pm-loc-status" style="margin-top:4px;"></p>
+      </div>
+      <div style="margin:8px 0 12px; padding:10px; border:1px solid #cfe6d5;">
         <div class="op-mc-row"><b>📞 Shop phone:</b> <span id="op-pm-phone-cur">—</span></div>
         <div class="op-search-box" style="margin-bottom:6px;">
           <input type="tel" id="op-pm-phone-input" placeholder="Shop phone number (delivery boys will call)" maxlength="15" autocomplete="off">
@@ -4551,7 +4580,7 @@ window.neshSaveXlsx = function (wb, filename) {
       <div class="op-search-box" style="padding-bottom:8px;"><input type="tel" id="op-as-phone" placeholder="Shop phone number (delivery boys will call)" autocomplete="off"></div>
       <div class="op-search-box" style="padding-bottom:8px;"><input type="text" id="op-as-address" placeholder="Address" autocomplete="off"></div>
       <div class="op-search-box" style="padding-bottom:8px; display:flex; gap:8px;">
-        <input type="text" id="op-as-location" placeholder="Location (lat, lng)" autocomplete="off" style="flex:1;">
+        <input type="text" id="op-as-location" placeholder="Google Maps link or lat, lng" autocomplete="off" style="flex:1;" oninput="opShopLocInput('op-as-location','op-as-status')">
         <button type="button" class="op-btn" id="op-as-gps-btn" style="margin:0;" onclick="opAddShopGps()">📍 GPS</button>
       </div>
       <div class="op-search-box" style="padding-bottom:8px;"><input type="text" id="op-as-gst" placeholder="GST number (optional)" autocomplete="off"></div>
@@ -6349,12 +6378,15 @@ async function vdLoadReels() {
 
 // ---------- NESH OFFICIAL REELS (Operator Panel): POST /videos/start with the operator token -> shop id NESH_OFFICIAL ----------
 let nrFile = null, nrBusy = false;
+function nrKind() { const c = document.querySelector('input[name="nr-kind"]:checked'); return c && c.value === 'story' ? 'story' : 'reel'; }
+function nrLabel() { return nrKind() === 'story' ? 'Upload NESH story' : 'Upload NESH reel'; }
+function nrKindChanged() { const t = nrEl('nr-text'); if (t) t.placeholder = nrKind() === 'story' ? 'Text on the story (optional)' : 'Text on the reel (optional)'; const b = nrEl('nr-btn'); if (b && !nrBusy) b.textContent = nrLabel(); }
 function nrEl(i) { return document.getElementById(i); }
 function nrSay(i, m, box) { const e = nrEl(i); if (!e) return; e.textContent = m || ''; if (box) e.style.display = m ? 'block' : 'none'; }
 function nrBar(p) { const b = nrEl('nr-bar'), f = nrEl('nr-fill'); if (!b || !f) return; b.style.display = p < 0 ? 'none' : 'block'; f.style.width = Math.max(0, p) + '%'; }
 function nrBtn(show, label, dis) { const b = nrEl('nr-btn'); if (!b) return; b.style.display = show ? 'block' : 'none'; if (label) b.textContent = label; b.disabled = !!dis; }
-function nrFail(m) { nrBusy = false; nrSay('nr-err', m, true); nrBar(-1); nrSay('nr-info', ''); nrBtn(!!nrFile, 'Upload NESH reel', false); }
-function nrReset() { nrFile = null; nrBusy = false; nrSay('nr-err', '', true); nrSay('nr-info', ''); nrBar(-1); nrBtn(false, 'Upload NESH reel', false); const f = nrEl('nr-file'); if (f) f.value = ''; const t = nrEl('nr-text'); if (t) t.value = ''; const nf = nrEl('nr-notify'); if (nf) nf.checked = false; }
+function nrFail(m) { nrBusy = false; nrSay('nr-err', m, true); nrBar(-1); nrSay('nr-info', ''); nrBtn(!!nrFile, nrLabel(), false); }
+function nrReset() { nrFile = null; nrBusy = false; nrSay('nr-err', '', true); nrSay('nr-info', ''); nrBar(-1); nrBtn(false, nrLabel(), false); const f = nrEl('nr-file'); if (f) f.value = ''; const t = nrEl('nr-text'); if (t) t.value = ''; const nf = nrEl('nr-notify'); if (nf) nf.checked = false; }
 document.addEventListener('change', ev => {
   const t = ev.target; if (!t || t.id !== 'nr-file') return;
   const f = t.files && t.files[0]; if (!f || nrBusy) return;
@@ -6365,7 +6397,7 @@ document.addEventListener('change', ev => {
   const done = dur => {
     if (fin) return; fin = true; URL.revokeObjectURL(url);
     if (dur && isFinite(dur) && dur > 60.5) { nrSay('nr-err', 'This video is ' + Math.round(dur) + ' seconds. Max 60 seconds. Please trim it.', true); t.value = ''; return; }
-    nrFile = f; nrSay('nr-info', (f.size / 1048576).toFixed(1) + ' MB' + (dur && isFinite(dur) ? ', ' + Math.round(dur) + ' s' : '') + '. Tap Upload.'); nrBtn(true, 'Upload NESH reel', false);
+    nrFile = f; nrSay('nr-info', (f.size / 1048576).toFixed(1) + ' MB' + (dur && isFinite(dur) ? ', ' + Math.round(dur) + ' s' : '') + '. Tap Upload.'); nrBtn(true, nrLabel(), false);
   };
   v.onloadedmetadata = () => done(v.duration); v.onerror = () => done(0); setTimeout(() => done(0), 6000); v.src = url;
 });
@@ -6376,9 +6408,9 @@ async function nrPost() {
   nrBusy = true; nrSay('nr-err', '', true); nrBtn(true, 'Starting...', true); nrBar(0);
   const file = nrFile; let st = null;
   try {
-    const r = await fetch(NESH_API + '/videos/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ opToken: tok, kind: 'reel', text: (nrEl('nr-text').value || '').trim(), notifyAll: !!(nrEl('nr-notify') && nrEl('nr-notify').checked) }) });
+    const r = await fetch(NESH_API + '/videos/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ opToken: tok, kind: nrKind(), text: (nrEl('nr-text').value || '').trim(), notifyAll: !!(nrEl('nr-notify') && nrEl('nr-notify').checked) }) });
     let j = null; try { j = await r.json(); } catch (e) {}
-    if (!(r.ok && j && j.ok && j.token)) { nrFail(r.status === 403 ? 'Operator login not accepted. Log in again.' : r.status === 409 ? 'Limit reached (100 reels). Delete one first.' : r.status === 429 ? 'Too many tries. Wait a minute.' : r.status === 503 ? 'Video upload is not ready on the server (503).' : 'Could not start (' + ((j && j.error) || r.status) + ')'); return; }
+    if (!(r.ok && j && j.ok && j.token)) { nrFail(r.status === 403 ? 'Operator login not accepted. Log in again.' : r.status === 409 ? (nrKind() === 'story' ? 'Story limit reached. Delete one first.' : 'Limit reached (100 reels). Delete one first.') : r.status === 429 ? 'Too many tries. Wait a minute.' : r.status === 503 ? 'Video upload is not ready on the server (503).' : 'Could not start (' + ((j && j.error) || r.status) + ')'); return; }
     st = j;
   } catch (e) { nrFail('No network. Try again.'); return; }
   const xhr = new XMLHttpRequest();
@@ -6400,7 +6432,7 @@ function nrProcess(id) {
     n++;
     try {
       const r = await fetch(NESH_API + '/videos/status/' + encodeURIComponent(id), { cache: 'no-cache' }); const j = await r.json();
-      if (j && j.status === 'ready') { showToast('NESH reel posted'); nrReset(); nrLoad(); return; }
+      if (j && j.status === 'ready') { showToast(nrKind() === 'story' ? 'NESH story posted' : 'NESH reel posted'); nrReset(); nrLoad(); return; }
       if (j && (j.status === 'failed' || j.status === 'gone')) { nrFail('The video could not be processed. Try another video.'); return; }
     } catch (e) {}
     if (n > 150) { nrFail('Still processing. Check the list again in a few minutes.'); return; }
@@ -6408,7 +6440,33 @@ function nrProcess(id) {
   };
   setTimeout(tick, 3000);
 }
+async function nrLoadStories() {
+  const box = nrEl('nr-st-list'); if (!box) return;
+  try {
+    const r = await fetch(NESH_API + '/stories?shop=NESH_OFFICIAL', { cache: 'no-cache' }); const j = await r.json();
+    const list = ((j && j.list) || []).filter(s => s && s.shopId === 'NESH_OFFICIAL' && s.exp > Date.now());
+    if (!list.length) { box.innerHTML = '<p class="op-note">No live NESH story.</p>'; return; }
+    box.innerHTML = '';
+    list.forEach(s => {
+      const left = Math.max(0, s.exp - Date.now()), hh = Math.floor(left / 3600000), mm = Math.floor(left % 3600000 / 60000);
+      const row = document.createElement('div'); row.style.cssText = 'display:flex;align-items:center;gap:10px;margin:0 0 8px;';
+      const im = document.createElement('img'); im.src = s.thumb || ''; im.alt = ''; im.style.cssText = 'width:54px;height:54px;border-radius:12px;object-fit:cover;flex:none;background:#e5e7eb;';
+      const mid = document.createElement('div'); mid.style.cssText = 'flex:1;min-width:0;font-size:13px;';
+      mid.textContent = (s.text || (s.type === 'video' ? 'Video story' : 'Photo story')) + '  ·  ' + hh + 'h ' + mm + 'm left';
+      const del = document.createElement('button'); del.type = 'button'; del.textContent = 'Delete'; del.style.cssText = 'width:auto;color:#DC2626;font-weight:700;flex:none;background:none;border:0;';
+      del.onclick = async () => {
+        if (!confirm('Delete this NESH story?')) return; del.disabled = true;
+        try {
+          const rr = await fetch(NESH_API + '/stories/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ opToken: neshOpToken(), shopId: 'NESH_OFFICIAL', id: s.id }) });
+          const jj = await rr.json(); if (jj && jj.ok) { showToast('Deleted'); nrLoadStories(); } else { showToast('Could not delete'); del.disabled = false; }
+        } catch (e) { showToast('No network'); del.disabled = false; }
+      };
+      row.appendChild(im); row.appendChild(mid); row.appendChild(del); box.appendChild(row);
+    });
+  } catch (e) { box.innerHTML = '<p class="op-note">Could not load. Check network.</p>'; }
+}
 async function nrLoad() {
+  nrLoadStories();
   const box = nrEl('nr-list'); if (!box) return;
   try {
     const r = await fetch(NESH_API + '/videos/reels?limit=50&shop=NESH_OFFICIAL', { cache: 'no-cache' }); const j = await r.json(); const list = (j && j.list) || [];
@@ -6892,9 +6950,14 @@ async function saveAccountLocation() {
   const address = document.getElementById('account-address').value.trim();
   const location = document.getElementById('account-location').value.trim();
   if (location && !parseRestLatLng(location)) {
-    alert("Tap \"Use GPS\" to capture your live location before saving, or clear the location field.");
+    alert("Choose your shop location with \"Use GPS\" or \"Choose on map\" before saving, or clear the location field.");
     return;
   }
+  { const _p = parseRestLatLng(location);
+    if (_p && !(_p.lat >= 6 && _p.lat <= 38 && _p.lng >= 68 && _p.lng <= 98)) {
+      alert("This location is outside India. Latitude comes first (about 11.2) and longitude second (about 75.8) — please check and try again.");
+      return;
+    } }
   const btn = document.getElementById('account-location-save-btn');
   btn.disabled = true;
   const prevText = btn.textContent;
@@ -6916,6 +6979,109 @@ async function saveAccountLocation() {
 }
 document.getElementById('account-gps-btn').addEventListener('click', () => useGpsFor('account-location', 'account-gps-btn'));
 document.getElementById('account-location-save-btn').addEventListener('click', saveAccountLocation);
+/* ---- Shop location: choose on map / paste Google Maps link ---- */
+function acctParseMapsInput(v) {
+  v = String(v || '').trim();
+  if (!v) return null;
+  const direct = v.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  if (direct) return { lat: parseFloat(direct[1]), lng: parseFloat(direct[2]) };
+  let dv = v; try { dv = decodeURIComponent(v); } catch (e) {}
+  const pats = [/@(-?\d+\.\d+),(-?\d+\.\d+)/, /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/, /[?&](?:q|ll|query|destination|center|daddr)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/, /(-?\d{1,2}\.\d{4,})\s*,\s*(-?\d{2,3}\.\d{4,})/];
+  for (const re of pats) { const m = dv.match(re); if (m) return { lat: parseFloat(m[1]), lng: parseFloat(m[2]) }; }
+  return null;
+}
+function acctLocMsg(t, bad) {
+  const e = document.getElementById('account-loc-msg'); if (!e) return;
+  e.textContent = t || ''; e.style.color = bad ? '#FFB84D' : '';
+}
+function acctSetLocation(lat, lng) {
+  document.getElementById('account-location').value = lat.toFixed(5) + ', ' + lng.toFixed(5);
+}
+document.getElementById('account-loc-paste').addEventListener('input', () => {
+  const el = document.getElementById('account-loc-paste'), v = el.value.trim();
+  if (!v) { acctLocMsg(''); return; }
+  const pt = acctParseMapsInput(v);
+  if (pt) { acctSetLocation(pt.lat, pt.lng); acctLocMsg('✅ Location read. Tap "Save Location" to update.'); return; }
+  if (/^https?:\/\//i.test(v)) acctLocMsg("This short link can't be read here. Open it, copy the full link from the browser address bar (or long-press the pin and copy the coordinates), then paste again.", true);
+  else acctLocMsg('Paste a Google Maps link or "lat, lng" (example 11.2588, 75.7804).', true);
+});
+
+let acctMap = null, acctMarker = null, acctSat = null, acctOsm = null, acctSatOn = false;
+function acctMapEnsureDom() {
+  let ov = document.getElementById('acct-map-ov');
+  if (ov) return ov;
+  ov = document.createElement('div');
+  ov.id = 'acct-map-ov';
+  ov.innerHTML = '<div class="am-head"><b>Choose your shop location</b><button type="button" class="am-x" id="acct-map-close" aria-label="Close">✕</button></div>' +
+    '<div style="position:relative;flex:1;display:flex;"><div id="acct-map" style="flex:1;"></div><button type="button" class="am-sat" id="acct-map-sat">🛰️ Satellite</button></div>' +
+    '<div class="am-foot"><p class="am-coord" id="acct-map-coord">Drag the pin or tap the map on your shop</p>' +
+    '<div class="am-row"><button type="button" class="alt" id="acct-map-gps">📍 My location</button><button type="button" class="ok" id="acct-map-ok">✔ Use this location</button></div></div>';
+  document.body.appendChild(ov);
+  document.getElementById('acct-map-close').onclick = acctMapClose;
+  document.getElementById('acct-map-gps').onclick = acctMapGps;
+  document.getElementById('acct-map-ok').onclick = acctMapConfirm;
+  document.getElementById('acct-map-sat').onclick = () => {
+    if (!acctMap) return;
+    acctSatOn = !acctSatOn;
+    if (acctSatOn) { acctMap.removeLayer(acctOsm); acctSat.addTo(acctMap); } else { acctMap.removeLayer(acctSat); acctOsm.addTo(acctMap); }
+    document.getElementById('acct-map-sat').textContent = acctSatOn ? '🗺️ Map' : '🛰️ Satellite';
+  };
+  return ov;
+}
+function acctMapShowCoord() {
+  if (!acctMarker) return;
+  const p = acctMarker.getLatLng();
+  document.getElementById('acct-map-coord').textContent = p.lat.toFixed(5) + ', ' + p.lng.toFixed(5);
+}
+function acctMapPlace(lat, lng, zoom) {
+  if (!acctMap) return;
+  if (!acctMarker) {
+    acctMarker = L.marker([lat, lng], { draggable: true }).addTo(acctMap);
+    acctMarker.on('drag', acctMapShowCoord);
+    acctMarker.on('dragend', acctMapShowCoord);
+  } else acctMarker.setLatLng([lat, lng]);
+  if (zoom) acctMap.setView([lat, lng], zoom); else acctMap.panTo([lat, lng]);
+  acctMapShowCoord();
+}
+function openAccountMapPicker() {
+  if (typeof L === 'undefined') { alert('Map could not load. Check your internet connection and try again.'); return; }
+  const ov = acctMapEnsureDom();
+  ov.classList.add('show');
+  const cur = parseRestLatLng(document.getElementById('account-location').value) || parseRestLatLng(state.restaurant && state.restaurant.location);
+  if (acctMap) { try { acctMap.remove(); } catch (e) {} acctMap = null; acctMarker = null; }
+  acctSatOn = false;
+  document.getElementById('acct-map-sat').textContent = '🛰️ Satellite';
+  const start = cur || { lat: 11.25, lng: 75.78 };
+  acctMap = L.map('acct-map', { attributionControl: false }).setView([start.lat, start.lng], cur ? 18 : 13);
+  acctOsm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(acctMap);
+  acctSat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 });
+  acctMap.on('click', e => acctMapPlace(e.latlng.lat, e.latlng.lng));
+  if (cur) acctMapPlace(cur.lat, cur.lng, 18);
+  else document.getElementById('acct-map-coord').textContent = 'Drag the pin or tap the map on your shop';
+  setTimeout(() => { try { acctMap.invalidateSize(); } catch (e) {} }, 80);
+  if (!cur) acctMapGps(true);
+}
+function acctMapGps(quiet) {
+  const b = document.getElementById('acct-map-gps'), prev = '📍 My location';
+  b.textContent = 'Locating…';
+  getCurrentPositionCompat({ enableHighAccuracy: true, timeout: 8000 })
+    .then(pos => { b.textContent = prev; acctMapPlace(pos.coords.latitude, pos.coords.longitude, 18); })
+    .catch(() => { b.textContent = prev; if (quiet !== true) alert('Could not get your location. Allow location permission, or move the pin by hand.'); });
+}
+function acctMapConfirm() {
+  if (!acctMarker) { alert('Tap the map or drag the pin to your shop first.'); return; }
+  const p = acctMarker.getLatLng();
+  acctSetLocation(p.lat, p.lng);
+  document.getElementById('account-loc-paste').value = '';
+  acctLocMsg('✅ Location chosen. Tap "Save Location" to update.');
+  acctMapClose();
+}
+function acctMapClose() {
+  const ov = document.getElementById('acct-map-ov'); if (ov) ov.classList.remove('show');
+  if (acctMap) { try { acctMap.remove(); } catch (e) {} acctMap = null; acctMarker = null; }
+}
+document.getElementById('account-map-btn').addEventListener('click', openAccountMapPicker);
+
 
 function updateGpayBadge(number) {
   const badge = document.getElementById('gpay-status-badge');
@@ -19105,15 +19271,16 @@ function opPoReduction(dc, km, tot) {
     return Math.max(0, Math.round(baseFee + perKm * km) - actual);
   } catch (e) { return 0; }
 }
-// Road distance (same two routing servers as the customer app); until it arrives the straight-line x1.25 estimate is used.
+// Road distance (own server first, then the same public backups as the customer app); until it arrives the straight-line x1.25 estimate is used.
 function opPoFetchRoad(rp, pt, key) {
   if (opPoRoadReq === key) return;
   opPoRoadReq = key;
   clearTimeout(opPoRoadTimer);
   opPoRoadTimer = setTimeout(() => {
     const urls = [
-      'https://router.project-osrm.org/route/v1/cycling/' + rp.lng + ',' + rp.lat + ';' + pt.lng + ',' + pt.lat + '?overview=false',
-      'https://routing.openstreetmap.de/routed-bike/route/v1/driving/' + rp.lng + ',' + rp.lat + ';' + pt.lng + ',' + pt.lat + '?overview=false'
+      'https://api.neshapp.in/route/car/route/v1/driving/' + rp.lng + ',' + rp.lat + ';' + pt.lng + ',' + pt.lat + '?overview=false',
+      'https://router.project-osrm.org/route/v1/driving/' + rp.lng + ',' + rp.lat + ';' + pt.lng + ',' + pt.lat + '?overview=false',
+      'https://routing.openstreetmap.de/routed-car/route/v1/driving/' + rp.lng + ',' + rp.lat + ';' + pt.lng + ',' + pt.lat + '?overview=false'
     ];
     let done = false;
     const ok = km => { if (done) return; done = true; opPoRoadKey = key; opPoRoadKm = km; try { opPoRecalc(); } catch (e) {} };
@@ -20072,6 +20239,75 @@ async function opCreateShop() {
     btn.disabled = false;
   }
 }
+/* ---- Shop location from a Google Maps link or "lat, lng" ---- */
+function opParseShopLoc(v) {
+  v = String(v || '').trim();
+  let dv = v; try { dv = decodeURIComponent(v); } catch (e) {}
+  if (/^https?:/i.test(dv)) dv = dv.replace(/\+/g, ' ');
+  // !3d!4d is the pin itself; @lat,lng is only the map's centre, so it is tried later
+  const pats = [/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/, /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/, /[?&](?:q|ll|query|destination|center|daddr)=\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/, /\/(?:search|place|dir)\/\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/, /@(-?\d+\.\d+),(-?\d+\.\d+)/, /(-?\d{1,2}\.\d{4,})\s*,\s*(-?\d{2,3}\.\d{4,})/];
+  for (const re of pats) { const m = dv.match(re); if (m) return { lat: parseFloat(m[1]), lng: parseFloat(m[2]) }; }
+  return null;
+}
+function opShopLocMsg(id, text, color) {
+  const e = document.getElementById(id); if (e) { e.style.color = color || ''; e.textContent = text; }
+}
+function opShopLocApply(input, statusId, pt) {
+  if (!(pt.lat >= 6 && pt.lat <= 38 && pt.lng >= 68 && pt.lng <= 98)) { opShopLocMsg(statusId, 'This location is outside India. Latitude comes first (about 11.2), then longitude (about 75.8).', '#dc2626'); return; }
+  input.value = pt.lat.toFixed(6) + ', ' + pt.lng.toFixed(6);
+  opShopLocMsg(statusId, '✅ Location read: ' + input.value, '#15803d');
+}
+async function opShopLocInput(inputId, statusId) {
+  const input = document.getElementById(inputId), v = input.value.trim();
+  if (!v) { opShopLocMsg(statusId, ''); return; }
+  const url = (v.match(/https?:\/\/\S+/i) || [])[0];   // shared text often has the place name before the link
+  let pt = opParseShopLoc(url || v);
+  if (pt) { opShopLocApply(input, statusId, pt); return; }
+  if (!url) { opShopLocMsg(statusId, 'Paste a Google Maps link or "lat, lng" (example 11.2588, 75.7804).'); return; }
+  // Short links (maps.app.goo.gl) can only be opened from the installed app
+  const http = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform() && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
+  if (http) {
+    opShopLocMsg(statusId, 'Opening the link…');
+    try {
+      const res = await http.get({ url, responseType: 'text' });
+      if (input.value.trim() !== v) return;
+      pt = opParseShopLoc(res.url);
+    } catch (e) {}
+    if (input.value.trim() !== v) return;
+    if (pt) { opShopLocApply(input, statusId, pt); return; }
+  }
+  opShopLocMsg(statusId, "Couldn't read this link. Open it in a browser, then copy the full link from the address bar, or long-press the pin and copy the numbers.", '#dc2626');
+}
+function opShowShopLocCurrent(loc) {
+  const pt = opPoParseLL(loc), a = document.getElementById('op-pm-loc-view');
+  document.getElementById('op-pm-loc-cur').textContent = loc || 'not set';
+  a.style.display = pt ? 'inline' : 'none';
+  if (pt) a.href = 'https://www.google.com/maps?q=' + pt.lat + ',' + pt.lng;
+}
+async function opSavePartnerLocation() {
+  const id = opCurrentPartnerId, st = 'op-pm-loc-status';
+  if (!id) return;
+  const loc = document.getElementById('op-pm-loc-input').value.trim();
+  const pt = opPoParseLL(loc);
+  if (!pt || !(pt.lat >= 6 && pt.lat <= 38 && pt.lng >= 68 && pt.lng <= 98)) { opShopLocMsg(st, 'Paste a valid Google Maps link or lat, lng first.', '#dc2626'); return; }
+  const btn = document.getElementById('op-pm-loc-save-btn');
+  btn.disabled = true;
+  opShopLocMsg(st, 'Saving…');
+  try {
+    const { db, ref, update } = window.fb;
+    await update(ref(db, 'restaurants/' + id), { location: loc });
+    opStampShopCache(id);
+    const pp = opAllPartners.find(x => x._id === id);
+    if (pp) pp.location = loc;
+    if (opCurrentPartnerId === id) {
+      opShowShopLocCurrent(loc);
+      opShopLocMsg(st, 'Saved. Customers will now get distance from this point.', '#15803d');
+      if (pp) { opRenderShopZoneStatus(pp); opRenderPartnerShopZoneBlock(pp); }
+    }
+  } catch (e) {
+    opShopLocMsg(st, 'Could not save: ' + (e && e.message ? e.message : 'check connection'), '#dc2626');
+  } finally { btn.disabled = false; }
+}
 function opSavePartnerPhone() {
   const status = document.getElementById('op-pm-phone-status');
   const phone = cleanShopPhone(document.getElementById('op-pm-phone-input').value);
@@ -20097,6 +20333,9 @@ function opShowPartnerDetail(id) {
   document.getElementById('op-pm-type').textContent = opTypeLabel(p.businessType);
   document.getElementById('op-pm-address').textContent = p.address || '—';
   document.getElementById('op-pm-phone-cur').textContent = p.phone || 'not set';
+  opShowShopLocCurrent(p.location || '');
+  document.getElementById('op-pm-loc-input').value = '';
+  opShopLocMsg('op-pm-loc-status', '');
   document.getElementById('op-pm-phone-input').value = p.phone || '';
   document.getElementById('op-pm-phone-status').textContent = '';
   document.getElementById('op-pm-gpay').textContent = p.gpayNumber || '—';
