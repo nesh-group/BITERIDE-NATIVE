@@ -134,9 +134,17 @@ jobs:
           # zip first, manifest last
           aws s3 cp "$ZIP" "s3://${R2_BUCKET}/dp-production/${ZIP}" --endpoint-url "$R2_ENDPOINT" --content-type application/zip --cache-control "public, max-age=31536000, immutable"
           aws s3 cp manifest.json "s3://${R2_BUCKET}/dp-production/manifest.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control "no-cache"
-          # remove older bundle zips of this channel
+          # CLEAN-UP (only one version stays): remove older bundle zips of this channel
           for A in $(aws s3 ls "s3://${R2_BUCKET}/dp-production/" --endpoint-url "$R2_ENDPOINT" | awk '{print $4}' | grep -E '^dp-bundle-.*\.zip$'); do
             [ "$A" = "$ZIP" ] || aws s3 rm "s3://${R2_BUCKET}/dp-production/$A" --endpoint-url "$R2_ENDPOINT"
           done
+          # delta files: keep ONLY the ones the new manifest uses - every older version's files are deleted (only ONE version stays).
+          # Runs only now that the new manifest is live, and only when the manifest lists files (a bundle without "files" never wipes the folder).
+          if [ -s want.txt ]; then
+            for H in $(aws s3 ls "s3://${R2_BUCKET}/dp-production/files/" --endpoint-url "$R2_ENDPOINT" | awk '{print $4}'); do
+              grep -q "^$H " want.txt || aws s3 rm "s3://${R2_BUCKET}/dp-production/files/$H" --endpoint-url "$R2_ENDPOINT" --only-show-errors
+            done
+            echo "old delta files removed from dp-production/files (only the newest version is kept)"
+          fi
           curl -fsI --retry 3 --retry-delay 3 "https://ota.neshapp.in/dp-production/${ZIP}" >/dev/null && echo "public URL ok" || { echo "::error::dp-production URL not reachable"; exit 1; }
           echo "Published ${ZIP} to dp-production (version ${VERSION}, native_gen ${NATIVE_GEN})"
