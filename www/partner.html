@@ -692,6 +692,8 @@ window.neshSaveXlsx = function (wb, filename) {
   #operator-container .op-order-status-pending{ color:#b45309; border-color:#e9c27a; }
   #operator-container .op-order-status-delivered, #operator-container .op-order-status-completed, #operator-container .op-order-status-done{ color:#6b7280; border-color:#d1d5db; }
   #operator-container .op-order-status-cancelled, #operator-container .op-order-status-rejected{ color:#dc2626; border-color:#f2b8b0; }
+  #operator-container .op-order-money{ font-size:.72rem; color:#1f2937; line-height:1.35; margin-top:4px; padding:3px 6px; background:#f1f7f2; border-radius:6px; }
+  #operator-container .op-order-money b{ font-weight:700; }
   #operator-container .op-order-sub{ font-size:.76rem; color:#475569; margin-top:4px; }
   #operator-container .op-order-amt{ font-size:.95rem; color:#15803d; margin-top:6px; display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
   #operator-container .op-order-amt b{ font-size:1.05rem; }
@@ -2739,7 +2741,7 @@ window.neshSaveXlsx = function (wb, filename) {
       <h2>Order Profit</h2>
     </div>
     <div class="op-section-body">
-      <p class="op-note">Profit per order = your item amount + GST + shop commission (if you set one for that shop) + delivery charge the customer paid − the real delivery charge given to the delivery boy (even when delivery was free for the customer) − coupon. Only delivered orders are counted.</p>
+      <p class="op-note">Profit per order = your item amount + GST + shop commission (if you set one for that shop) + delivery charge the customer paid + earnings from delivery − the real delivery charge given to the delivery boy (even when delivery was free for the customer) − coupon. Only delivered orders are counted.</p>
       <p class="op-note" id="op-profit-start" style="font-weight:600;color:#14532d;">Loading…</p>
       <div class="op-search-box" style="margin-bottom:10px;">
         <input type="date" id="op-profit-date" onchange="opProfitDateChanged()">
@@ -5389,6 +5391,20 @@ function neshStoreOrderShopTotal(order) {
 // NESH Store queue orders and for food/shop items the operator gave a
 // separate customer price. The shop then sees only its own item amounts
 // (no customer price, platform fee or delivery charge).
+function neshShopCommission(o) {
+  try { return Number(neshCommissionForOrder(o, dueCommissionTiers)) || 0; } catch (e) { return 0; }
+}
+// What the shop actually gets for an order: its own amount minus the per-order commission
+function neshShopNet(o) {
+  const own = Math.max(0, neshStoreOrderShopTotal(o) - (Number(o.shopDiscountApplied) || 0));
+  return Math.round((own - neshShopCommission(o)) * 100) / 100;
+}
+function neshShopNetRows(o, cls) {
+  const c = neshShopCommission(o);
+  const disc = Number(o.shopDiscountApplied) || 0;
+  if (!c && !disc) return '';
+  return `${disc ? `<div class="${cls}"><span>Shop discount</span><span>−₹${disc}</span></div>` : ''}<div class="${cls}"><span>Commission</span><span>−₹${c}</span></div><div class="${cls}" style="font-weight:800;"><span>You get</span><span>₹${neshShopNet(o)}</span></div>`;
+}
 function orderHasShopPrices(order) {
   return (order.items || []).some(it => it.shopPrice != null);
 }
@@ -5460,6 +5476,7 @@ function renderOrderPopup(pendingList) {
       <h2 class="order-popup-title">${order.orderNumber || 'New order'}</h2>
       <div class="order-popup-body">
         ${bodyHtml}
+        ${neshShopNetRows(order, 'order-popup-row')}
       </div>
       <p class="order-popup-cust">${(order.customerName || 'Guest')}${isGoSeriesShop ? '' : (order.customerAddress ? ' · ' + order.customerAddress : '')}</p>
       <div class="order-popup-btns">
@@ -5486,9 +5503,31 @@ function renderOrderPopup(pendingList) {
 // ring; listenOrdersBadge's own listener shows the in-app popup as usual
 // for a manual Accept/Reject.
 window.handleNativeOrderAction = function (action, id, kind) {
-  // Intentionally a no-op — kept only so MainActivity always has a
-  // function to retry against before it's sure the page has loaded.
+  // "open" (just opened the app) = nothing to do: the normal in-app popup shows the order.
+  // "accept" / "reject" come from the native new-order popup (items + amount) shown while the app was closed.
+  if ((action !== 'accept' && action !== 'reject') || !id) return;
+  let tries = 0;
+  (function run() {
+    // wait until the shop is logged in and Firebase is ready (the page may still be loading)
+    if (!(window.fb && typeof state !== 'undefined' && state.restId)) { if (++tries < 80) setTimeout(run, 500); return; }
+    nativeOrderDecision(action, id);
+  })();
 };
+async function nativeOrderDecision(action, id) {
+  try {
+    const { db, ref, get } = window.fb;
+    const snap = await get(ref(db, 'restaurants/' + state.restId + '/orders/' + id));
+    const o = snap.val();
+    const st = o ? String(o.status || 'pending').toLowerCase() : '';
+    if (!o || st !== 'pending') {
+      clearDeliveredNotifications();   // stop the ring - nothing left to decide
+      showToast(o ? 'Order already ' + st : 'Order not found');
+      return;
+    }
+  } catch (e) { /* could not check - carry on, accept/reject below still work */ }
+  await handlePopupOrderAction(id, action);   // accept = status + customer push + delivery-boy search; reject = reason box
+  clearDeliveredNotifications();
+}
 
 async function handlePopupOrderAction(orderId, action) {
   if (action === 'reject') {
@@ -5653,6 +5692,7 @@ function init() {
         const snap = await get(ref(db, 'restaurants/' + state.restId + '/activeSession'));
         if (snap.val() === getMySessionId()) {
           await update(ref(db, 'restaurants/' + state.restId), { fcmToken: null, activeSession: null });
+          try { window.Capacitor.Plugins.RingControl.saveShop({ restId: '' }); } catch (e) {}   // native order popup: forget this shop
         }
       }
     } catch (e) {}
@@ -9139,7 +9179,7 @@ function renderHomeOrdersInProgress(list) {
       <p class="order-time">${timeAgo(o.createdAt || Date.now())} · ${itemCount} item${itemCount === 1 ? '' : 's'}</p>
       <div class="order-mid">
         <p class="order-cust">${o.customerName || 'Guest'}</p>
-        <p class="order-total">₹${o.fromNeshStoreQueue ? neshStoreOrderShopTotal(o) : (o.total || 0)}</p>
+        <p class="order-total">₹${neshShopCommission(o) || o.shopDiscountApplied ? neshShopNet(o) : (o.fromNeshStoreQueue ? neshStoreOrderShopTotal(o) : (o.total || 0))}</p>
       </div>
     `;
     btn.addEventListener('click', () => {
@@ -9360,6 +9400,7 @@ function renderOrderDetail(o) {
     }
     document.getElementById('od-total').textContent = "₹" + (o.total || 0);
   }
+  itemsEl.insertAdjacentHTML('beforeend', neshShopNetRows(o, 'item-row'));
 
   const actionsEl = document.getElementById('od-status-actions');
   actionsEl.innerHTML = "";
@@ -10070,10 +10111,11 @@ function listenDailyEarnings() {
       const hasShopPrices = (o.items || []).some(it => it.shopPrice != null);
       const earning = hasShopPrices
         ? (o.items || []).reduce((s, it) => s + (Number(it.shopPrice != null ? it.shopPrice : it.price) || 0) * (it.qty || 0), 0)
-        : Math.max(0, (o.total || 0) - (o.platformFee || 0) - (o.deliveryFee || 0) - (o.rainSurge || 0) - (o.tip || 0));
-      total += earning;
+        : Math.max(0, (o.total || 0) - (o.platformFee || 0) - (o.deliveryFee || 0) - (o.rainSurge || 0) - (o.driverAllowance || 0) - (o.tip || 0));
+      const net = neshShopNet(o);
+      total += net;
       count++;
-      list.push({ _id: child.key, ...o, _earning: earning });
+      list.push({ _id: child.key, ...o, _earning: net });
     });
     list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     dailyEarningsTotal = total;
@@ -16919,6 +16961,7 @@ async function opAssignGroceryOrder(orderId, shopId) {
       platformFee: order.platformFee,
       platformDue: order.platformFee,
       deliveryFee: order.deliveryFee,
+      ...(order.driverAllowance ? { driverAllowance: order.driverAllowance } : {}),
       ...(order.rainSurge ? { rainSurge: order.rainSurge, rainSurgeDriver: order.rainSurgeDriver || 0, rainSurgeZone: order.rainSurgeZone || '' } : {}),
       ...(order.tip ? { tip: order.tip } : {}),
       ...(order.freeDelivery ? { freeDelivery: true, deliveryFeeWaived: order.deliveryFeeWaived || 0 } : {}),
@@ -18617,7 +18660,7 @@ function opFlattenAllOrders() {
     if (!p.orders) return;
     const shopName = p.restaurantName || p._id;
     Object.keys(p.orders).forEach(oid => {
-      all.push(Object.assign({ _shopId: p._id, _shopName: shopName, _shopPhone: p.phone || '' }, { _id: oid }, p.orders[oid]));
+      all.push(Object.assign({ _shopId: p._id, _shopName: shopName, _shopPhone: p.phone || '', _commHist: p.commissionHistory || null }, { _id: oid }, p.orders[oid]));
     });
   });
   return all;
@@ -18662,15 +18705,21 @@ function opOrderProfit(o, commissionHistory) {
   });
   markup = Math.round(markup * 100) / 100;
   const gst = Number(o.gst) || 0;
-  const delPaid = Number(o.deliveryFee) || 0;
-  const delReal = delPaid || Number(o.deliveryFeeWaived) || 0;
+  // driver allowance: the customer pays it and it stays in the operator's account (shown as its own profit line)
+  const allow = Number(o.driverAllowance) || 0;
+  const fee = Number(o.deliveryFee) || 0;
+  const delPaid = fee;
+  const delReal = fee || Number(o.deliveryFeeWaived) || 0;
   const coupon = Number(o.couponDiscount) || 0;
   // Shop commission set for this shop in the Operator Panel (partner -> Commission): a flat amount picked by the order's
   // item total (at the shop's own prices), using the version that was live when the order was placed.
   let commission = 0;
   try { commission = Number(neshCommissionForOrder(o, commissionHistory)) || 0; } catch (e) {}
-  const net = Math.round((markup + gst + commission + delPaid - delReal - coupon) * 100) / 100;
-  return { markup, gst, commission, delPaid, delReal, coupon, net, freeDel: delReal > 0 && delPaid === 0 };
+  // Rain surge: customer pays o.rainSurge, driver gets o.rainSurgeDriver; the difference is the operator's (can be negative).
+  // Only applies to orders that actually have a rain surge, so all other orders are unchanged.
+  const rainNet = Number(o.rainSurge) > 0 ? Math.round(((Number(o.rainSurge) || 0) - (Number(o.rainSurgeDriver) || 0)) * 100) / 100 : 0;
+  const net = Math.round((markup + gst + commission + delPaid + allow + rainNet - delReal - coupon) * 100) / 100;
+  return { markup, gst, commission, allow, delPaid, delReal, coupon, rainNet, net, freeDel: delReal > 0 && fee === 0 };
 }
 /* Order Profit only records orders placed from the moment this feature was first opened on any operator phone.
    The start time is saved once at app_config/profitStartAt, so every phone shares the same start. */
@@ -18861,6 +18910,8 @@ function opRenderProfit() {
         line('GST', r.gst, '+') +
         (r.commission > 0 ? line('Shop commission', r.commission, '+') : '') +
         line('Delivery charge from customer' + (r.freeDel ? ' (free)' : ''), r.delPaid, '+') +
+        (r.allow > 0 ? line('Earnings from delivery', r.allow, '+') : '') +
+        (r.rainNet !== 0 ? line('Rain surge (customer − driver)', r.rainNet, r.rainNet < 0 ? '−' : '+') : '') +
         line('Delivery boy charge' + (r.freeDel ? ' (real charge)' : ''), r.delReal, '−') +
         line('Coupon', r.coupon, '−') +
       '</div>' +
@@ -19058,7 +19109,7 @@ function opPoMenuEntries(shop, m) {
   const plain = x => !(Number(x.customerPrice) > 0) && (!x.unit || x.unit === 'piece');
   const tierFor = x => { const p = Number(x.price) || 0; return tiers.find(t => t && p >= (Number(t.min) || 0) && (t.max == null || p < Number(t.max))); };
   const bump = x => { if (!tiers.length || !plain(x)) return 0; const t = tierFor(x), a = Number(t && t.add); return (t && a > 0) ? Math.round(a) : 0; };
-  const comm = x => { if (!tiers.length || !plain(x)) return 0; const p = Number(x.price) || 0, t = tierFor(x); return (t && Number(t.commission) > 0 && Number(t.commission) < p) ? Number(t.commission) : 0; };
+  const comm = x => { return 0; /* range commission is calculation-only, never deducted from the shop */ if (!tiers.length || !plain(x)) return 0; const p = Number(x.price) || 0, t = tierFor(x); return (t && Number(t.commission) > 0 && Number(t.commission) < p) ? Number(t.commission) : 0; };
   const mark = x => {
     if (!mt.length || !plain(x)) return 0;
     const p = Number(x.price) || 0; if (p <= 0) return 0;
@@ -19679,6 +19730,57 @@ async function opPlaceOrder() {
   }
 }
 
+
+/* Compact money breakdown for one order (Operator Panel > Orders): what the customer paid, what the shop gets,
+   the shop commission (from that shop's Commission ranges - nothing else), GST, what the delivery boy gets
+   (the REAL delivery charge even when free for the customer) and the driver allowance (paid monthly). */
+function opOrderMoneyHtml(o) {
+  const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+  const total = r2(o.total);
+  const shopGets = r2(neshOrderItemsTotal(o));
+  let comm = 0;
+  try { comm = Number(neshCommissionForOrder(o, o._commHist)) || 0; } catch (e) {}
+  const gst = r2(o.gst);
+  const delPaid = Number(o.deliveryFee) || 0;
+  const delReal = r2(delPaid || Number(o.deliveryFeeWaived) || 0);
+  const rain = r2(o.rainSurgeDriver), tip = r2(o.tip), allow = r2(o.driverAllowance);
+  const drvTotal = r2(delReal + rain + tip);
+  const freeDel = delReal > 0 && delPaid === 0;
+  let drv = '🛵 Driver <b>₹' + drvTotal + '</b>';
+  const parts = [];
+  if (delReal > 0 || drvTotal > 0) parts.push('delivery ₹' + delReal + (freeDel ? ' (free for customer)' : ''));
+  if (rain > 0) parts.push('rain ₹' + rain);
+  if (tip > 0) parts.push('tip ₹' + tip);
+  if (parts.length > 1 || freeDel) drv += ' (' + parts.join(' + ') + ')';
+  // Amount added on each item (customer price - shop price), from what was stored on the order itself
+  let added = 0;
+  const addRows = [];
+  (Array.isArray(o.items) ? o.items : Object.values(o.items || {})).forEach(it => {
+    if (!it || it.freeItem || it.shopPrice == null) return;
+    const each = r2((Number(it.price) || 0) - (Number(it.shopPrice) || 0));
+    const qty = Number(it.qty) || 0;
+    if (!each || !qty) return;
+    added += each * qty;
+    addRows.push('<div style="padding-left:14px;">' + escapeHtml(it.name || 'Item') + ': ₹' + each + ' × ' + qty + ' = ₹' + r2(each * qty) + '</div>');
+  });
+  // Same lines as the Order Profit screen, shown as soon as the order comes in
+  const pr = opOrderProfit(o, o._commHist);
+  const row = (label, val, sign) => '<div style="display:flex;justify-content:space-between;gap:10px;"><span>' + label + '</span><span style="white-space:nowrap;">' + sign + ' ₹' + Math.abs(r2(val)) + '</span></div>';
+  return '<div class="op-order-money">' +
+    '<div>💰 Total <b>₹' + total + '</b> · 🏪 Shop gets <b>₹' + r2(Math.max(0, shopGets - (Number(o.shopDiscountApplied) || 0)) - comm) + '</b></div>' +
+    '<div>' + drv + '</div>' +
+    (['cancelled', 'rejected'].includes(String(o.status || '').toLowerCase()) ? '' : '<div style="border-top:1px dashed #cfe6d5;margin-top:4px;padding-top:4px;">' +
+      row('📈 Item markup', pr.markup, '+') + addRows.join('') +
+      row('GST', pr.gst, '+') +
+      row('Commission', pr.commission, '+') +
+      row('Delivery charge from customer' + (pr.freeDel ? ' (free)' : ''), pr.delPaid, '+') +
+      (pr.allow > 0 ? row('Earnings from delivery', pr.allow, '+') : '') +
+      (pr.rainNet !== 0 ? row('Rain surge (customer − driver)', pr.rainNet, pr.rainNet < 0 ? '−' : '+') : '') +
+      row('Delivery boy charge', pr.delReal, '−') +
+      (pr.coupon > 0 ? row('Coupon', pr.coupon, '−') : '') +
+      '<div style="display:flex;justify-content:space-between;font-weight:800;"><span>You earn</span><span style="color:' + (pr.net < 0 ? '#dc2626' : '#14532d') + '">' + opFmtMoney(pr.net) + '</span></div>' +
+    '</div>') + '</div>';
+}
 function opRenderOrdersList() {
   const wrap = document.getElementById('op-orders-list');
   if (!wrap) return;
@@ -19726,6 +19828,7 @@ function opRenderOrdersList() {
         </div>
         <div class="op-order-amt"><b>₹${o.total || 0}</b> · ${itemCount} item${itemCount === 1 ? '' : 's'}<span class="op-order-no">Order #${escapeHtml(String(o.orderNumber || o._id))}</span></div>
         ${preview ? `<div class="op-order-items">${escapeHtml(preview)}</div>` : ''}
+        ${opOrderMoneyHtml(o)}
         <div class="op-order-sub">🏪 Restaurant: ${escapeHtml(o._shopName)} · 📞 ${o._shopPhone ? opTelLink(o._shopPhone) : '<i>no number</i>'}</div>
         <div class="op-order-sub">🛵 Delivery: ${o.deliveryDriverName ? escapeHtml(o.deliveryDriverName) + ' · 📞 ' + (o.deliveryDriverPhone ? opTelLink(o.deliveryDriverPhone) : '<i>no number</i>') : '<i>not assigned yet</i>'}</div>
         <div class="op-order-sub">👤 Customer: ${escapeHtml(o.customerName || 'Guest')} · 📞 ${phone ? opTelLink(phone) : '<i>no number</i>'}</div>
@@ -21695,6 +21798,37 @@ async function registerForOrderPushNotifications() {
       return;
     }
 
+    // Native new-order popup (items + amount + Accept/Reject while the app is closed):
+    // give the native side this shop's id, and ask once for "Display over other apps".
+    try {
+      const RC = window.Capacitor.Plugins.RingControl;
+      if (RC && RC.saveShop && state.restId) RC.saveShop({ restId: state.restId }).catch(() => {});
+      // Asked on EVERY app start until it is allowed (no "ask once" flag), and again whenever the app comes back
+      // to the screen after at least 10 minutes - so a shop that said Cancel is reminded again and again.
+      if (RC && RC.canShowOverApps) {
+        const askOverlay = async () => {
+          try {
+            if (window.__overlayAsking) return;
+            const ov = await RC.canShowOverApps();
+            if (ov && ov.granted === false) {
+              window.__overlayAsking = true;
+              window.__overlayAskedAt = Date.now();
+              if (confirm('App close aayirikkumbolum puthiya order varumbol items-um amount-um accept/reject-um kaanunna screen varan "Display over other apps" allow cheyyanam. Settings open cheyyatte?')) {
+                RC.requestOverlayPermission().catch(() => {});
+              }
+              window.__overlayAsking = false;
+            }
+          } catch (e) { window.__overlayAsking = false; }
+        };
+        setTimeout(askOverlay, 1500);
+        if (!window.__overlayWatch) {
+          window.__overlayWatch = true;
+          document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && Date.now() - (window.__overlayAskedAt || 0) > 600000) askOverlay();
+          });
+        }
+      }
+    } catch (e) {}
     await PushNotifications.register();
 
     PushNotifications.addListener('registration', async (token) => {
