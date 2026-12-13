@@ -1390,7 +1390,7 @@ jobs:
                   if (alertKey.equals(lastAlertKey) && nowMs - lastAlertAt < 8000L) return;
                   lastAlertKey = alertKey;
                   lastAlertAt = nowMs;
-                  if ("accept".equals(action) || "accepted".equals(action)) {
+                  if ("accept".equals(action) || "accepted".equals(action) || ("order".equals(kind) && "reject".equals(action))) {
                       pendingUnlock = true;
                       if (AppState.isForeground) runPendingUnlock();
                   }
@@ -1555,6 +1555,17 @@ jobs:
                           } catch (Exception ignored) {}
                       }
                   });
+                  call.resolve();
+              }
+
+              // Shop id saved by partner.html after login, so the native order popup can read the new
+              // order's items + amount from Firebase even while the app is closed. Empty = logged out.
+              @PluginMethod
+              public void saveShop(PluginCall call) {
+                  try {
+                      getContext().getSharedPreferences("nesh_shop", 0).edit()
+                          .putString("restId", call.getString("restId", "")).apply();
+                  } catch (Exception ignored) {}
                   call.resolve();
               }
 
@@ -1979,6 +1990,23 @@ jobs:
                       } catch (Exception ignored) {}
                   }
 
+                  // Shop order while the app is NOT on screen: open the native order popup (items + amount +
+                  // Accept / Reject) straight away, same as the Operator alert. Needs "Display over other apps";
+                  // without it only the lock-screen full-screen alert / heads-up notification is shown.
+                  if ("order".equals(kind) && !AppState.isForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                          && android.provider.Settings.canDrawOverlays(this)) {
+                      try {
+                          Intent shopPopup = new Intent(this, RingingActivity.class);
+                          shopPopup.putExtra("kind", kind);
+                          shopPopup.putExtra("id", id);
+                          shopPopup.putExtra("title", title);
+                          shopPopup.putExtra("body", body);
+                          if (payload != null) shopPopup.putExtra("payload", payload);
+                          shopPopup.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                          startActivity(shopPopup);
+                      } catch (Exception ignored) {}
+                  }
+
                   boolean isDriverSide = "ride".equals(kind) || "delivery".equals(kind) || "operator".equals(kind);
                   if (isDriverSide) {
                       if ("operator".equals(kind)) {
@@ -2036,7 +2064,7 @@ jobs:
                   fullScreenIntent.putExtra("id", id);
                   fullScreenIntent.putExtra("title", title);
                   fullScreenIntent.putExtra("body", body);
-                  if (driverJob && payload != null) fullScreenIntent.putExtra("payload", payload);
+                  if (payload != null) fullScreenIntent.putExtra("payload", payload);
                   fullScreenIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                   PendingIntent fullScreenPendingIntent = PendingIntent.getActivity(
                       this, 0, fullScreenIntent,
@@ -2975,6 +3003,14 @@ jobs:
           import android.widget.Button;
           import android.widget.LinearLayout;
           import android.widget.TextView;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.IntentFilter;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
 
           // Full-screen "incoming alert" screen shown on top of the lock
           // screen while the app was fully closed. Shared by both portals:
@@ -3017,6 +3053,9 @@ jobs:
                           title != null ? title : defaultTitle,
                           body != null ? body : ""
                       ));
+                  } else if ("order".equals(kind)) {
+                      setContentView(buildOrderLayout(title != null ? title : defaultTitle, body != null ? body : "", getIntent().getStringExtra("payload")));
+                      registerOrderStopReceiver();
                   } else {
                       setContentView(buildLayout(
                           title != null ? title : defaultTitle,
@@ -3176,6 +3215,240 @@ jobs:
                   buttons.addView(dismissBtn, disLp);
 
                   return root;
+              }
+
+              // ================= Shop order popup: items + amount + Accept / Reject =================
+              // Accept / Reject open the app with action=accept|reject; partner.html then runs the normal
+              // in-app accept (customer push + delivery-boy search) or opens the reject-reason box.
+              private static final String SHOP_DB_URL = "https://texi-and-food-default-rtdb.firebaseio.com";
+              private BroadcastReceiver orderStopReceiver;
+              private LinearLayout itemsBox;
+              private TextView amountView;
+              private TextView metaView;
+              private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  if ("order".equals(intent.getStringExtra("kind"))) {
+                      kind = "order";
+                      alertId = intent.getStringExtra("id");
+                      String t = intent.getStringExtra("title");
+                      String b = intent.getStringExtra("body");
+                      setContentView(buildOrderLayout(t != null ? t : "New Order", b != null ? b : "", intent.getStringExtra("payload")));
+                      registerOrderStopReceiver();
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (orderStopReceiver != null) {
+                      try { unregisterReceiver(orderStopReceiver); } catch (Exception ignored) {}
+                      orderStopReceiver = null;
+                  }
+                  super.onDestroy();
+              }
+
+              // Close the popup when the ring stops (customer cancelled, handled on another phone, accepted in app).
+              private void registerOrderStopReceiver() {
+                  if (orderStopReceiver != null) return;
+                  orderStopReceiver = new BroadcastReceiver() {
+                      @Override public void onReceive(Context c, Intent in) {
+                          String id = in.getStringExtra("id");
+                          if (id == null || alertId == null || id.equals(alertId)) {
+                              try { finishAndRemoveTask(); } catch (Exception e) { finish(); }
+                          }
+                      }
+                  };
+                  IntentFilter f = new IntentFilter("com.yourcompany.neshapp.RING_STOPPED");
+                  if (Build.VERSION.SDK_INT >= 33) registerReceiver(orderStopReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+                  else registerReceiver(orderStopReceiver, f);
+              }
+
+              private LinearLayout buildOrderLayout(String title, String body, String payload) {
+                  final int GREEN = Color.parseColor("#16a34a");
+                  final int DARK = Color.parseColor("#14532d");
+                  final int RED = Color.parseColor("#dc2626");
+                  final int MATCH = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+                  final int WRAP = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                  if (Build.VERSION.SDK_INT >= 21) getWindow().setStatusBarColor(GREEN);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.WHITE);
+
+                  TextView header = new TextView(this);
+                  header.setText("NEW ORDER");
+                  header.setTextColor(Color.WHITE);
+                  header.setTextSize(22);
+                  header.setTypeface(null, android.graphics.Typeface.BOLD);
+                  header.setGravity(Gravity.CENTER);
+                  header.setBackgroundColor(GREEN);
+                  header.setPadding(dp(16), dp(22), dp(16), dp(22));
+                  root.addView(header, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(20), dp(16), dp(20), dp(16));
+                  scroll.addView(card, new android.widget.ScrollView.LayoutParams(MATCH, WRAP));
+                  root.addView(scroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+
+                  metaView = new TextView(this);
+                  metaView.setText(body != null && !body.isEmpty() ? body : title);
+                  metaView.setTextColor(DARK);
+                  metaView.setTextSize(15);
+                  card.addView(metaView, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  itemsBox = new LinearLayout(this);
+                  itemsBox.setOrientation(LinearLayout.VERTICAL);
+                  itemsBox.setPadding(0, dp(12), 0, 0);
+                  showItemsMessage("Loading items\u2026");
+                  card.addView(itemsBox, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  amountView = new TextView(this);
+                  amountView.setTextColor(DARK);
+                  amountView.setTextSize(22);
+                  amountView.setTypeface(null, android.graphics.Typeface.BOLD);
+                  amountView.setPadding(0, dp(16), 0, 0);
+                  card.addView(amountView, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  LinearLayout buttons = new LinearLayout(this);
+                  buttons.setOrientation(LinearLayout.HORIZONTAL);
+                  buttons.setPadding(dp(16), dp(10), dp(16), dp(16));
+                  Button reject = new Button(this);
+                  reject.setText("REJECT");
+                  reject.setTextColor(RED);
+                  reject.setTextSize(16);
+                  reject.setBackground(rounded(Color.WHITE, 14, RED));
+                  reject.setOnClickListener(v -> finishWith("reject"));
+                  LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, dp(56), 1f);
+                  rLp.setMargins(0, 0, dp(8), 0);
+                  buttons.addView(reject, rLp);
+                  Button accept = new Button(this);
+                  accept.setText("ACCEPT");
+                  accept.setTextColor(Color.WHITE);
+                  accept.setTextSize(16);
+                  accept.setBackground(rounded(GREEN, 14, 0));
+                  accept.setOnClickListener(v -> finishWith("accept"));
+                  buttons.addView(accept, new LinearLayout.LayoutParams(0, dp(56), 1.4f));
+                  root.addView(buttons, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  loadOrderDetails(payload);
+                  return root;
+              }
+
+              private void showItemsMessage(String msg) {
+                  if (itemsBox == null) return;
+                  itemsBox.removeAllViews();
+                  TextView t = new TextView(this);
+                  t.setText(msg);
+                  t.setTextColor(Color.GRAY);
+                  t.setTextSize(15);
+                  itemsBox.addView(t);
+              }
+
+              private String money(double v) {
+                  v = Math.round(v * 100) / 100.0;
+                  return v == Math.floor(v) ? String.valueOf((long) v) : String.valueOf(v);
+              }
+
+              // Items + amount: first from the push "payload" (if the Worker sends one), otherwise read the
+              // order straight from Firebase using the shop id that partner.html saved at login.
+              private void loadOrderDetails(String payload) {
+                  try {
+                      if (payload != null && !payload.isEmpty() && !"null".equals(payload)) {
+                          JSONObject p = new JSONObject(payload);
+                          if (p.has("items")) { renderOrder(p); return; }
+                      }
+                  } catch (Exception ignored) {}
+                  final String id = alertId;
+                  final String restId = getSharedPreferences("nesh_shop", 0).getString("restId", "");
+                  if (id == null || id.isEmpty() || restId.isEmpty()) { showItemsMessage("Open the app to see the items."); return; }
+                  new Thread(() -> {
+                      JSONObject o = null;
+                      try {
+                          for (int a = 0; a < 3 && o == null; a++) {
+                              URL u = new URL(SHOP_DB_URL + "/restaurants/" + URLEncoder.encode(restId, "UTF-8")
+                                  + "/orders/" + URLEncoder.encode(id, "UTF-8") + ".json");
+                              HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                              c.setConnectTimeout(6000);
+                              c.setReadTimeout(6000);
+                              if (c.getResponseCode() == 200) {
+                                  java.io.InputStream in = c.getInputStream();
+                                  java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                                  byte[] buf = new byte[4096];
+                                  int n;
+                                  while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                                  in.close();
+                                  String t = bo.toString("UTF-8");
+                                  if (t != null && !t.trim().equals("null")) o = new JSONObject(t);
+                              }
+                              c.disconnect();
+                              if (o == null) Thread.sleep(1500);
+                          }
+                      } catch (Exception ignored) {}
+                      final JSONObject fo = o;
+                      uiHandler.post(() -> {
+                          if (fo != null) renderOrder(fo);
+                          else showItemsMessage("Open the app to see the items.");
+                      });
+                  }).start();
+              }
+
+              // Shop's own amount = sum of (shop price x qty) minus the shop discount - same as the app's "Shop gets" before commission.
+              private void renderOrder(JSONObject o) {
+                  if (itemsBox == null) return;
+                  itemsBox.removeAllViews();
+                  final int DARK = Color.parseColor("#14532d");
+                  final int MATCH = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+                  final int WRAP = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                  JSONArray arr = new JSONArray();
+                  Object raw = o.opt("items");
+                  if (raw instanceof JSONArray) arr = (JSONArray) raw;
+                  else if (raw instanceof JSONObject) {
+                      JSONObject m = (JSONObject) raw;
+                      java.util.Iterator<String> keys = m.keys();
+                      while (keys.hasNext()) arr.put(m.opt(keys.next()));
+                  }
+                  double sum = 0;
+                  for (int i = 0; i < arr.length(); i++) {
+                      JSONObject it = arr.optJSONObject(i);
+                      if (it == null) continue;
+                      double qty = it.optDouble("qty", 1);
+                      double price = (it.has("shopPrice") && !it.isNull("shopPrice")) ? it.optDouble("shopPrice", 0) : it.optDouble("price", 0);
+                      double line = price * qty;
+                      sum += line;
+                      String name = it.optString("name", "Item");
+                      String size = it.optString("size", "");
+                      if (!size.isEmpty() && !"null".equals(size)) name += " (" + size + ")";
+                      LinearLayout row = new LinearLayout(this);
+                      row.setOrientation(LinearLayout.HORIZONTAL);
+                      row.setPadding(0, dp(5), 0, dp(5));
+                      TextView left = new TextView(this);
+                      left.setText(money(qty) + " \u00d7 " + name);
+                      left.setTextColor(Color.BLACK);
+                      left.setTextSize(17);
+                      row.addView(left, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                      TextView right = new TextView(this);
+                      right.setText("\u20B9" + money(line));
+                      right.setTextColor(Color.BLACK);
+                      right.setTextSize(17);
+                      row.addView(right, new LinearLayout.LayoutParams(WRAP, WRAP));
+                      itemsBox.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
+                  }
+                  if (arr.length() == 0) showItemsMessage("Open the app to see the items.");
+                  double disc = o.optDouble("shopDiscountApplied", 0);
+                  double total = o.has("amount") ? o.optDouble("amount", sum) : Math.max(0, sum - disc);
+                  String no = o.optString("orderNumber", "");
+                  String cust = o.optString("customerName", "");
+                  if (metaView != null && !no.isEmpty() && !"null".equals(no)) {
+                      metaView.setText("#" + no + (!cust.isEmpty() && !"null".equals(cust) ? " \u00b7 " + cust : ""));
+                  }
+                  if (amountView != null) {
+                      amountView.setText("Amount \u20B9" + money(total) + (disc > 0 && !o.has("amount") ? "   (shop discount \u2212\u20B9" + money(disc) + ")" : ""));
+                  }
               }
 
               private void finishWith(String action) {
