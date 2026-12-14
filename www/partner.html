@@ -2152,6 +2152,11 @@ window.neshSaveXlsx = function (wb, filename) {
           <h3>Recall Customers</h3>
           <p>WhatsApp a message to customers who ordered before — name added automatically, last-sent date is saved</p>
         </div>
+        <div class="op-home-card" onclick="opOpenSection('search-misses')">
+          <div class="op-home-icon">🔎</div>
+          <h3>Not Found Searches</h3>
+          <p>Words customers searched but got no result for, with zone and count</p>
+        </div>
         <div class="op-home-card" onclick="opOpenSection('referral')">
           <div class="op-home-icon">🎁</div>
           <h3>Refer &amp; Earn</h3>
@@ -3299,6 +3304,23 @@ window.neshSaveXlsx = function (wb, filename) {
         <p class="op-note" id="op-loy-nstatus" style="margin:8px 0 0;"></p>
         <div id="op-loy-nlist" style="margin-top:8px;color:#15803d;font-size:.85rem;line-height:1.7;"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- NOT FOUND SEARCHES — Oracle server only (api.neshapp.in /operator/search-misses), nothing in Firebase -->
+  <div class="op-section" id="op-section-search-misses">
+    <div class="op-section-header">
+      <button class="op-back-btn" onclick="opOpenSection('home')">←</button>
+      <h2>Not Found Searches</h2>
+    </div>
+    <div class="op-section-body">
+      <p class="op-note">Words customers typed in search and found nothing for. Higher count = more people want it. Add these items to your shops or the NESH store.</p>
+      <div class="op-search-box"><input type="text" id="op-sm-q" placeholder="Filter word..." oninput="opSmRender()"></div>
+      <div style="margin-bottom:12px;">
+        <button type="button" class="op-btn op-btn-push" onclick="opSmLoad()">🔄 Refresh</button>
+        <span class="op-note" id="op-sm-status" style="display:inline;margin-left:8px;"></span>
+      </div>
+      <div id="op-sm-list"></div>
     </div>
   </div>
 
@@ -11268,6 +11290,7 @@ function opOpenSection(name) {
   if (name === 'loyalty') { opLoyBuildShops(); opLoyLoad(); opLoyLoadClaims(); opLoyLoadNudge(); }
   if (name === 'loyalty-store') { opLsRenderItemSelect(); opLsLoad(); }
   if (name === 'recall') opRcInit();
+  if (name === 'search-misses') opSmLoad();
   if (name === 'referral') opRefLoad();
   if (name === 'notify') { opLoadPosters(); opRenderNotifyZones(); }
   if (name === 'notify-sched') opNsLoad();
@@ -22448,7 +22471,7 @@ function opHomeSearch(q) {
       ['drivers', '🚚', 'Drivers', ['drivers', 'driver-sos', 'zones', 'driver-config', 'driver-posters', 'driver-shifts']],
       ['store', '🛒', 'NESH Store & Stock', ['groceries-catalog', 'nesh-item-order', 'nesh-suggest', 'nesh-sections', 'nesh-categories', 'item-categories', 'stock-xfer', 'loyalty-store']],
       ['pricing', '💸', 'Delivery & Pricing', ['shop-delivery', 'delivery-time', 'pricing', 'extra-km', 'rain-surge', 'taxi-fare', 'free-offers']],
-      ['marketing', '📣', 'Marketing', ['coupons', 'loyalty', 'recall', 'referral', 'trending', 'video-ads', 'app-videos', 'nesh-reels', 'home-popup', 'notify', 'notify-sched']],
+      ['marketing', '📣', 'Marketing', ['coupons', 'loyalty', 'recall', 'search-misses', 'referral', 'trending', 'video-ads', 'app-videos', 'nesh-reels', 'home-popup', 'notify', 'notify-sched']],
       ['pravasi', '🌍', 'Pravasi', ['pravasi-banner', 'pravasi-airports', 'pravasi-chats', 'pravasi-design', 'abroad-popup']],
       ['settings', '⚙️', 'App Settings', ['push', 'force-update', 'login-otp', 'item-share', 'support-phone', 'support', 'deletions']],
       ['danger', '⚠️', 'Danger Zone', ['r2-bulk', 'delete-all', 'test-location', 'switch-app']]
@@ -22935,6 +22958,47 @@ function opLoyDelete() {
 var opRcRows = [], opRcTotal = 0, opRcTimer = null, opRcType = 'ordered';
 var OP_RC_DEFAULT = 'ഹായ് {name}! 👋 കുറച്ചു ദിവസമായല്ലോ ഓർഡർ ചെയ്തിട്ട്. NESH-ൽ ഇപ്പോൾ നല്ല ഓഫറുകൾ ഉണ്ട് — ഇന്ന് തന്നെ ഓർഡർ ചെയ്യൂ! 🛵';
 var OP_RC_DEFAULT2 = 'ഹായ് {name}! 👋 NESH-ലേക്ക് സ്വാഗതം! ഫുഡും ഗ്രോസറിയും വേഗത്തിൽ വീട്ടിൽ എത്തും — ആദ്യ ഓർഡർ ഇന്ന് തന്നെ ചെയ്തു നോക്കൂ! 🛵';
+var _opSm = { rows: [], zones: {} };
+async function opSmLoad() {
+  var st = document.getElementById('op-sm-status');
+  if (st) st.textContent = 'Loading...';
+  var tok = neshOpToken();
+  if (!tok) { if (st) st.textContent = 'Not connected to the Oracle server. Log out and log in again.'; return; }
+  try {
+    var r = await fetch(NESH_API + '/operator/search-misses', { headers: { 'Authorization': 'Bearer ' + tok } });
+    if (r.status === 401) { try { localStorage.removeItem('nesh_op_token'); } catch (e) {} neshOpForceLogout(); return; }
+    if (!r.ok) throw new Error('Server error ' + r.status);
+    var j = await r.json();
+    _opSm.rows = (j && j.items) || [];
+    if (st) st.textContent = _opSm.rows.length + ' words';
+    opSmRender();
+  } catch (e) {
+    if (st) st.textContent = 'Could not load: ' + (e && e.message ? e.message : e);
+  }
+}
+function opSmZoneName(id) {
+  if (!id) return 'All';
+  try { var z = (typeof opPosterZones !== 'undefined' ? opPosterZones : []).filter(function (q) { return q.id === id; })[0]; if (z && z.name) return z.name; } catch (e) {}
+  return id;
+}
+function opSmRender() {
+  var box = document.getElementById('op-sm-list');
+  if (!box) return;
+  var f = ((document.getElementById('op-sm-q') || {}).value || '').toLowerCase().trim();
+  var rows = _opSm.rows.filter(function (x) { return !f || String(x.word).toLowerCase().indexOf(f) >= 0; });
+  box.textContent = '';
+  if (!rows.length) { var e = document.createElement('p'); e.className = 'op-note'; e.textContent = 'Nothing here yet.'; box.appendChild(e); return; }
+  rows.forEach(function (x) {
+    var d = document.createElement('div'); d.className = 'op-partner-item'; d.style.cursor = 'default';
+    var top = document.createElement('div'); top.className = 'op-partner-top';
+    var nm = document.createElement('span'); nm.className = 'op-partner-name'; nm.textContent = x.word;
+    var ct = document.createElement('span'); ct.className = 'op-partner-type'; ct.textContent = x.cnt + ' searches';
+    top.appendChild(nm); top.appendChild(ct);
+    var sub = document.createElement('div'); sub.className = 'op-partner-sub';
+    sub.textContent = 'Zone: ' + opSmZoneName(x.zone) + ' · last: ' + new Date(Number(x.last_ms)).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    d.appendChild(top); d.appendChild(sub); box.appendChild(d);
+  });
+}
 async function opRcApi(method, path, body) {
   const tok = neshOpToken();
   if (!tok) throw new Error('Not connected to the Oracle server. Log out of the operator panel and log in again.');

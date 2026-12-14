@@ -3186,6 +3186,7 @@ function renderOrderPopup(pendingList) {
           ${item.rainSurgeDriver > 0 ? `<div class="order-popup-row"><span>🌧️ Rain bonus (included)</span><span>₹${item.rainSurgeDriver}</span></div>` : ''}
           ${item.tip > 0 ? `<div class="order-popup-row"><span>🙏 Customer tip (included)</span><span>₹${item.tip}</span></div>` : ''}
           ${deliveryLocationsHtml(item)}
+          ${allowanceHtml(item)}
           ${deliveryInstrHtml(item)}
           <div class="order-popup-row order-popup-row-total"><span>Items</span><span>${item.items ? item.items.map(it => `${escapeHtml(it.qty)}x ${escapeHtml(it.name)}`).join(', ') : '—'}</span></div>
         </div>
@@ -4572,6 +4573,9 @@ window.showScreen = showScreen;
 // (order.rainSurgeDriver, set from the operator's Rain Surge zone switch) and tip.
 // When the customer got free delivery, order.deliveryFee is 0 but the order keeps what the charge
 // would have been in order.deliveryFeeWaived - the driver is still paid that real charge.
+function allowanceHtml(o) {
+  return '';   // driver allowance is paid monthly and shown only in the Operator Panel, never in the driver app
+}
 function deliveryPayout(o) {
   const paid = Number(o && o.deliveryFee) || 0;
   const real = paid || Number(o && o.deliveryFeeWaived) || 0;
@@ -4751,7 +4755,7 @@ function renderEarnDay(from, deliveries) {
       '<div style="margin-top:8px;"><span class="pill pill-completed">completed</span></div>' })),
     ...deliveries.map(o => ({ t: o.createdAt || 0, amt: deliveryPayout(o), html:
       '<div class="order-top"><p class="order-num">' + escapeHtml(o._restName || '') + (o.orderNumber ? ' · #' + escapeHtml(o.orderNumber) : '') + '</p><p class="order-time">' + earnTimeStr(o.createdAt) + '</p></div>' +
-      '<div class="order-mid"><p class="order-cust">' + escapeHtml(o.customerName || 'Customer') + '</p><p class="order-total">₹' + deliveryPayout(o) + '</p></div>' +
+      '<div class="order-mid"><p class="order-cust">' + escapeHtml(o.customerName || 'Customer') + '</p><p class="order-total">₹' + deliveryPayout(o) + '</p>' + allowanceHtml(o) + '</div>' +
       '<div style="margin-top:8px;"><span class="pill pill-completed">delivered</span></div>' })),
   ].sort((a, b) => b.t - a.t);
   const total = rows.reduce((a, r) => a + r.amt, 0);
@@ -6279,6 +6283,51 @@ function notifyPickupReadyIfNew(o) {
   }
 }
 
+// ---------- Amount to give the shop (same figure the Operator Panel shows as "Shop gets") ----------
+const shopCommCache = {};   // restId -> { at, versions }
+function loadShopCommission(restId) {
+  const c = shopCommCache[restId] || (shopCommCache[restId] = { at: 0, versions: null, busy: false });
+  if (c.busy || Date.now() - c.at < 5 * 60 * 1000) return;
+  c.busy = true;
+  const { db, ref, get } = window.fb;
+  get(ref(db, 'restaurants/' + restId + '/commissionHistory')).then(snap => {
+    c.versions = snap.val() || []; c.at = Date.now(); c.busy = false;
+    renderHomeLists();
+  }).catch(() => { c.busy = false; setTimeout(() => renderHomeLists(), 15000); });
+}
+function shopPayAmount(o) {
+  loadShopCommission(o._restId);
+  const versions = shopCommCache[o._restId].versions;
+  if (!versions) return null;
+  const arr = v => Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : []);
+  const items = arr(o.items);
+  const itemsTotal = items.reduce((s, it) => s + (Number(it.shopPrice != null ? it.shopPrice : it.price) || 0) * (Number(it.qty) || 0), 0);
+  // the commission version that was live when the order was placed
+  let live = null;
+  arr(versions).filter(Boolean).sort((a, b) => (Number(a.from) || 0) - (Number(b.from) || 0))
+    .forEach(v => { if (Number(v.from) > 0 && Number(v.from) <= (Number(o.createdAt) || 0)) live = v; });
+  const tier = arr(live && live.tiers).filter(t => t && Number(t.amount) > 0)
+    .find(t => itemsTotal >= (Number(t.min) || 0) && (!Number(t.max) || itemsTotal < Number(t.max)));
+  const own = Math.max(0, itemsTotal - (Number(o.shopDiscountApplied) || 0));   // same rule as the shop app and Operator Panel
+  return Math.round((own - (tier ? Number(tier.amount) : 0)) * 100) / 100;
+}
+
+// Cash order: collect the total, pay the shop, the rest stays with the rider. UPI order: already paid online, no cash either way.
+function moneyRowsHtml(o, total, shop) {
+  const row = (label, val) => '<div class="order-popup-row" style="font-weight:800;"><span>' + label + '</span><span>' + val + '</span></div>';
+  if (/upi/i.test(o.paymentMethod || '')) {
+    return row('Collect from customer', '₹0 (UPI order ₹' + escapeHtml(total || 0) + ')') + row('Give to shop', '₹0') + row('Your delivery charge (from NESH)', '₹' + deliveryPayout(o)) +
+      '<p style="margin:4px 0 0; font-size:12px; color:var(--muted);">Confirm with the shop that the UPI payment arrived.</p>';
+  }
+  return row('Collect from customer', '₹' + escapeHtml(total || 0)) +
+    row('Give to shop', shop != null ? '₹' + shop : '…') +
+    (shop != null ? splitRows(Math.round(((Number(total) || 0) - shop - deliveryPayout(o)) * 100) / 100) : '');
+  // what is left after the shop and the rider's own delivery charge belongs to NESH
+  function splitRows(nesh) {
+    return row('Your delivery charge', '₹' + deliveryPayout(o)) +
+      (nesh >= 0 ? row('Give to NESH', '₹' + nesh) : row('NESH gives you', '₹' + Math.abs(nesh)));
+  }
+}
 function renderHomeLists() {
   const all = Object.keys(ridesCache).map(id => Object.assign({ _id: id }, ridesCache[id]));
 
@@ -6404,9 +6453,7 @@ function renderHomeLists() {
     // (shopPrice, same figure partner.html's assignment screen calls "Shop
     // total") — the gap (item markup + delivery charge + platform fee)
     // stays with the platform/driver, not the shop. So show that separately.
-    const giveShopAmount = currentDelivery.fromNeshStoreQueue
-      ? (currentDelivery.items || []).reduce((s, it) => s + (Number(it.shopPrice != null ? it.shopPrice : it.price) || 0) * (it.qty || 0), 0)
-      : null;
+    const giveShopAmount = shopPayAmount(currentDelivery);   // shop's own amount minus its per-order commission; null while loading
     // Customer name leads the card (matching how the shop side surfaces the
     // customer up top), with the order #/shop name as a smaller line right
     // under it rather than sharing the top row.
@@ -6417,12 +6464,11 @@ function renderHomeLists() {
       </div>
       <p class="order-time" style="margin-top:2px;">${currentDelivery.orderNumber ? '#' + escapeHtml(currentDelivery.orderNumber) : ''}${currentDelivery._restName ? ' · ' + escapeHtml(currentDelivery._restName) : ''}</p>
       <div class="order-mid" style="justify-content:flex-end;">
-        <p class="order-total">₹${deliveryPayout(currentDelivery)}</p>
+        <p class="order-total">₹${deliveryPayout(currentDelivery)}</p>${allowanceHtml(currentDelivery)}
       </div>
       ${currentDelivery.rainSurgeDriver > 0 ? `<p style="margin:4px 0 0; text-align:right; font-size:12px; font-weight:700; color:var(--muted);">🌧️ includes ₹${currentDelivery.rainSurgeDriver} rain bonus</p>` : ''}
       ${currentDelivery.tip > 0 ? `<p style="margin:4px 0 0; text-align:right; font-size:12px; font-weight:700; color:#0E8A5C;">🙏 includes ₹${currentDelivery.tip} customer tip</p>` : ''}
-      ${collectAmount ? `<div class="order-popup-row order-popup-row-total"><span>Collect from customer</span><span>₹${escapeHtml(collectAmount)}</span></div>` : ''}
-      ${giveShopAmount != null ? `<div class="order-popup-row"><span>Give to shop</span><span>₹${giveShopAmount}</span></div>` : ''}
+      ${moneyRowsHtml(currentDelivery, collectAmount, giveShopAmount)}
       <p style="margin:8px 0 0; color:var(--muted); font-size:13px;">${items || ''}</p>
       <div style="margin-top:8px;">${deliveryLocationsHtml(currentDelivery)}</div>
       ${deliveryInstrHtml(currentDelivery)}
@@ -6461,7 +6507,7 @@ function renderHomeLists() {
       </div>
       <div class="order-mid">
         <p class="order-cust">${escapeHtml(o.customerName || 'Customer')}</p>
-        <p class="order-total">₹${deliveryPayout(o)}</p>
+        <p class="order-total">₹${deliveryPayout(o)}</p>${allowanceHtml(o)}
       </div>
       <div style="margin-top:8px;"><span class="pill pill-completed">delivered</span></div>
     `;
