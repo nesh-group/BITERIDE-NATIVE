@@ -3186,10 +3186,24 @@ window.neshSaveXlsx = function (wb, filename) {
       <div id="op-cpn-zones" style="color:#15803d;font-size:.85rem;line-height:1.9;margin-bottom:10px;">Loading zones...</div>
       <p class="op-note" style="margin-bottom:6px;">Works at which shops?</p>
       <label style="color:#15803d;font-size:.85rem;display:block;margin-bottom:6px;"><input type="checkbox" id="op-cpn-all" onchange="opCpnAllToggle(this)"> 🌐 All shops</label>
+      <div id="op-cpn-quick" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <input type="text" id="op-cpn-find" placeholder="Search shops..." oninput="opCpnFind()" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;">
+        <select id="op-cpn-byzone" onfocus="opCpnZoneOptions()" onmousedown="opCpnZoneOptions()" onchange="opCpnTickZone(this)" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;"><option value="">📍 Tick all shops of a zone…</option></select>
+        <button type="button" class="op-btn" style="margin:0;padding:6px 10px;" onclick="opCpnTickShown(true)">✅ Tick all shown</button>
+        <button type="button" class="op-btn" style="margin:0;padding:6px 10px;" onclick="opCpnTickShown(false)">⬜ Untick all shown</button>
+      </div>
       <div id="op-cpn-shops" style="max-height:220px;overflow:auto;border:1px solid #cfe6d5;padding:8px;margin-bottom:12px;color:#15803d;font-size:.85rem;line-height:2;"></div>
       <button type="button" class="op-btn op-btn-push" id="op-cpn-save-btn" onclick="opCpnSave()">💾 Save coupon</button>
       <button type="button" class="op-btn" id="op-cpn-cancel-btn" style="display:none;margin-left:8px;" onclick="opCpnEditReset(true)">✖ Cancel edit</button>
       <p class="op-note" id="op-cpn-status" style="margin-top:10px;"></p>
+      <div id="op-cpn-group" style="margin-top:14px;padding:10px;border:1px dashed #15803d;">
+        <p class="op-note" style="margin:0 0 8px;"><b>👥 Group change</b> — tick coupons in the list below, tick shops above, then add or remove those shops in all ticked coupons at once.</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <button type="button" class="op-btn" style="margin:0;padding:6px 10px;" onclick="opCpnPickAll()">☑️ Select / unselect all coupons</button>
+          <button type="button" class="op-btn" style="margin:0;padding:6px 10px;" onclick="opCpnGroup(true)">➕ Add ticked shops</button>
+          <button type="button" class="op-btn" style="margin:0;padding:6px 10px;" onclick="opCpnGroup(false)">➖ Remove ticked shops</button>
+        </div>
+      </div>
       <div id="op-cpn-list"></div>
     </div>
   </div>
@@ -3733,6 +3747,9 @@ window.neshSaveXlsx = function (wb, filename) {
       <p class="op-note">Set the delivery charge and free-delivery ranges once and apply them to the shops you tick in a zone. NESH Mart = the Go Series &amp; groceries shops (and NESH Store); they get this rule instead of the global Go Series charge. Food &amp; other shops get it as their own delivery charge (same as their Account → Delivery Charges).</p>
       <div class="op-search-box"><select id="fz-zone" class="fz-select" onchange="fzLoadZone()"></select></div>
       <div id="fz-shops"><p class="op-note">Select a zone to pick its shops.</p></div>
+      <p class="op-note" style="margin:10px 0 4px;"><b>📋 Copy rules from another zone</b> — tick the shops above, pick the zone to copy from, then copy. It is saved straight away.</p>
+      <div class="op-search-box"><select id="fz-from" class="fz-select"></select></div>
+      <button type="button" class="op-btn op-btn-push" id="fz-copy-btn" onclick="fzCopyZone()">📋 Copy &amp; apply now</button>
       <div class="op-search-box" style="margin-top:8px;"><input type="number" id="fz-base" placeholder="Base charge in ₹ (e.g. 20)" min="0" step="0.5"></div>
       <div class="op-search-box"><input type="number" id="fz-perkm" placeholder="Per-km rate in ₹ (e.g. 5)" min="0" step="0.5"></div>
       <div class="op-search-box"><input type="number" id="fz-freekm" placeholder="Free delivery under __ km (blank = off)" min="0" step="0.1"></div>
@@ -4442,7 +4459,7 @@ window.neshSaveXlsx = function (wb, filename) {
         <p class="op-note" id="op-pm-hours-status" style="margin-top:4px;"></p>
       </div>
       <div style="margin-top:14px;" id="op-pm-commission-block">
-        <p class="op-note" style="margin-bottom:6px;"><b>Commission per order (due from this shop only)</b> — pick a range of the order's item total at the shop's own prices (not the customer price) and the ₹ amount this shop owes for orders in it. Example: 100 to 200 → ₹5, 200 to 300 → ₹10. Never added to the customer's bill; delivery charge and platform fee are not counted and never become the shop's due. "To" blank = no upper limit; a range includes its "From" but not its "To".</p>
+        <p class="op-note" style="margin-bottom:6px;"><b>Commission per order (due from this shop only)</b> — pick a range of the order's item total at the shop's own prices (not the customer price) and what this shop owes for orders in it: a fixed ₹ amount or a % of the item total. Example: 100 to 200 → ₹5, 200 to 300 → 8%. For one % on every order, leave From and To blank. Never added to the customer's bill; delivery charge and platform fee are not counted and never become the shop's due. "To" blank = no upper limit; a range includes its "From" but not its "To".</p>
         <div id="op-pm-commission-rows"></div>
         <button type="button" class="op-btn" onclick="opAddCommissionRow()">+ Add range</button>
         <button type="button" class="op-btn op-btn-push" onclick="opSaveCommissionTiers()">💾 Save commission</button>
@@ -4834,6 +4851,7 @@ window.neshSaveXlsx = function (wb, filename) {
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import { getDatabase, ref, onValue, push, set, get, update, remove, goOffline, goOnline, query, orderByKey, orderByChild, equalTo, startAt, endAt, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+  import { getAuth, signInWithCustomToken, signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
   const firebaseConfig = {
     apiKey: "AIzaSyCrM5wKwsnGtIc7HSTk_5R1d3dXEcYyd7o",
@@ -4848,6 +4866,57 @@ window.neshSaveXlsx = function (wb, filename) {
   const fbApp = initializeApp(firebaseConfig);
   const db = getDatabase(fbApp);
   window.fb = { db, ref, onValue, push, set, get, update, remove, query, orderByKey, orderByChild, equalTo, startAt, endAt, runTransaction };
+
+  // ---- Shop sign-in (Phase 1): the server checks the password and returns a Firebase custom token. ----
+  window.fbAuth = { auth: getAuth(fbApp), signInWithCustomToken, signOut };
+  const NESH_API_BASE = 'https://api.neshapp.in';
+  // Headers for every shop->server call: the Firebase ID token (refreshed automatically). No password is ever sent.
+  window.neshShopHeaders = async function () {
+    const u = window.fbAuth.auth.currentUser;
+    if (!u) throw new Error('Please log in again');
+    return { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (await u.getIdToken()) };
+  };
+  // true when a shop is signed in (waits briefly for Firebase to restore a saved sign-in)
+  window.neshHaveShopAuth = async function () {
+    try {
+      const a = window.fbAuth.auth;
+      if (a.authStateReady) await Promise.race([a.authStateReady(), new Promise(r => setTimeout(r, 4000))]);
+      return !!a.currentUser;
+    } catch (e) { return false; }
+  };
+  // Forced "choose a new password" box. Resolves with the new password, or null if the shop cancels.
+  window.neshAskNewPassword = function (loginId, oldPassword) {
+    return new Promise(resolve => {
+      const ov = document.createElement('div');
+      ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:20px;font-family:Inter,system-ui,sans-serif';
+      ov.innerHTML = '<div style="background:#fff;color:#2B2410;border-radius:16px;padding:20px;width:100%;max-width:360px;box-sizing:border-box">'
+        + '<h2 style="margin:0 0 6px;font-size:20px">Set a new password</h2>'
+        + '<p style="margin:0 0 12px;font-size:14px;color:#6B5E3D">For your security, please choose a new password (at least 8 characters).</p>'
+        + '<input id="np-1" type="password" placeholder="New password" autocomplete="new-password" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ccc;border-radius:10px;margin-bottom:8px;font-size:16px">'
+        + '<input id="np-2" type="password" placeholder="Confirm new password" autocomplete="new-password" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ccc;border-radius:10px;margin-bottom:8px;font-size:16px">'
+        + '<p id="np-err" style="display:none;margin:0 0 8px;color:#C0392B;font-size:13px"></p>'
+        + '<button id="np-ok" style="width:100%;padding:12px;border:0;border-radius:10px;background:#F2B705;color:#2B2410;font-weight:800;font-size:16px">Save password</button>'
+        + '<button id="np-cancel" style="width:100%;padding:10px;border:0;background:none;color:#6B5E3D;font-size:14px;margin-top:6px">Cancel</button></div>';
+      document.body.appendChild(ov);
+      const $ = id => ov.querySelector('#' + id), err = m => { const e = $('np-err'); e.textContent = m; e.style.display = m ? 'block' : 'none'; };
+      const done = v => { ov.remove(); resolve(v); };
+      $('np-cancel').onclick = () => done(null);
+      $('np-ok').onclick = async () => {
+        const a = $('np-1').value, b = $('np-2').value;
+        if (a.length < 8) return err('Use at least 8 characters.');
+        if (a !== b) return err('The two passwords do not match.');
+        if (a === oldPassword) return err('Choose a password different from the old one.');
+        $('np-ok').disabled = true; err('');
+        try {
+          const r = await fetch(NESH_API_BASE + '/v1/auth/shop/password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: loginId, password: oldPassword, newPassword: a }) });
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.ok) return done(a);
+          err(r.status === 429 ? 'Too many tries. Wait a few minutes.' : j.error === 'weak_password' ? 'That password is too easy to guess. Try another.' : j.error === 'same_password' ? 'Choose a password different from the old one.' : 'Could not save. Try again.');
+        } catch (e) { err('No network. Try again.'); }
+        $('np-ok').disabled = false;
+      };
+    });
+  };
   // Catalog version stamp: any write to a shop's PUBLIC fields (menu, stock, price, status, photo, hours...)
   // bumps `catalogVer`, so customer apps that cache the catalog know to download it again.
   (function () {
@@ -5630,7 +5699,7 @@ setTimeout(() => {
   if (!window.fb) showScreen('login');
 }, 9000);
 
-function init() {
+async function init() {
   checkForPartnerAppUpdate();
   listenShopCategories(); // populates the "Other Shop" category datalist for everyone, operator or not
 
@@ -5638,6 +5707,11 @@ function init() {
   const savedId = isOperator ? null : localStorage.getItem('asfood_partner_id');
   if (isOperator) {
     opEnterPanel();
+  } else if (savedId && !(await window.neshHaveShopAuth())) {
+    // saved session from an older app version (no sign-in) -> log in once with the new flow
+    localStorage.removeItem('asfood_partner_id');
+    localStorage.removeItem('asfood_partner_data');
+    showScreen('login');
   } else if (savedId) {
     const { db, ref, get } = window.fb;
 
@@ -5673,6 +5747,7 @@ function init() {
       if (!cached) showScreen('login');
     });
   } else {
+    try { if (window.fbAuth && window.fbAuth.auth.currentUser) window.fbAuth.signOut(window.fbAuth.auth); } catch (e) {}
     showScreen('login');
   }
 
@@ -5852,7 +5927,8 @@ const SHOP_HEAVY_CHILDREN = ['menu', 'orders', 'itemCategories', 'popularItems',
 async function fetchShopRecord(id) {
   const { db, ref, get } = window.fb;
   try {
-    const res = await fetch('https://texi-and-food-default-rtdb.firebaseio.com/restaurants/' + encodeURIComponent(id) + '.json?shallow=true');
+    let tk = ''; try { const u = window.fbAuth && window.fbAuth.auth.currentUser; if (u) tk = '&auth=' + encodeURIComponent(await u.getIdToken()); } catch (e) {}
+    const res = await fetch('https://texi-and-food-default-rtdb.firebaseio.com/restaurants/' + encodeURIComponent(id) + '.json?shallow=true' + tk);
     if (!res.ok) throw new Error('shallow ' + res.status);
     const keys = await res.json();
     if (keys === null) return { exists: () => false, val: () => null };
@@ -5896,28 +5972,39 @@ async function doLogin() {
   const btn = document.getElementById('login-submit');
   btn.disabled = true;
   try {
-    const { db, ref, get } = window.fb;
-    // Existing accounts keep the exact username they registered with; new ones are lowercase.
-    const okChars = /^[^.#$\[\]\/]+$/;
-    let loginId = username, snap = null;
-    if (okChars.test(username)) {
-      snap = await fetchShopRecord(username);
-      if (!snap.exists() && username !== username.toLowerCase()) {
-        const snap2 = await fetchShopRecord(username.toLowerCase());
-        if (snap2.exists()) { snap = snap2; loginId = username.toLowerCase(); }
-      }
+    const showErr = (m) => { errEl.textContent = m; errEl.style.display = "block"; };
+    const apiLogin = async (pw) => {
+      const r = await fetch(NESH_API + '/v1/auth/shop/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: username, password: pw }) });
+      const j = await r.json().catch(() => ({}));
+      return { r, j };
+    };
+    let res;
+    try { res = await apiLogin(password); } catch (e) { showErr("Cannot reach the server. Check your internet and try again."); return; }
+    if (!res.j.ok) {
+      showErr(res.r.status === 429 ? "Too many tries. Please try again in a few minutes." : "Incorrect username or password");
+      return;
     }
+    const fa = window.fbAuth;
+    await fa.signInWithCustomToken(fa.auth, res.j.token);
+    let loginId = res.j.loginId;
+    if (res.j.mustChange) {
+      // first login after the password move: the shop must choose a new password
+      const np = await window.neshAskNewPassword(loginId, password);
+      if (!np) { try { await fa.signOut(fa.auth); } catch (e) {} showErr("You need to set a new password to continue."); return; }
+      // the server signed out the old session when the password changed: sign in again with the new one
+      await new Promise(r => setTimeout(r, 1500));
+      try { res = await apiLogin(np); } catch (e) { showErr("Cannot reach the server. Check your internet and try again."); return; }
+      if (!res.j.ok) { showErr("Password saved. Please log in again with the new password."); return; }
+      await fa.signInWithCustomToken(fa.auth, res.j.token);
+      loginId = res.j.loginId;
+    }
+    const snap = await fetchShopRecord(loginId);
     if (!snap || !snap.exists()) {
-      errEl.textContent = "No restaurant account found for this username";
-      errEl.style.display = "block";
+      try { await fa.signOut(fa.auth); } catch (e) {}
+      showErr("No restaurant account found for this username");
       return;
     }
     const rec = snap.val();
-    if (rec.password !== password) {
-      errEl.textContent = "Incorrect password";
-      errEl.style.display = "block";
-      return;
-    }
     logInRestaurant(loginId, rec);
   } catch (e) {
     errEl.textContent = "Couldn't log in — check your connection and try again.";
@@ -6047,6 +6134,7 @@ function listenOwnApprovalStatus(id) {
 }
 
 function logInRestaurant(id, data) {
+  if (data && data.password !== undefined) { data = Object.assign({}, data); delete data.password; }   // plaintext password never stays on the phone
   // Every groceries shop is always in Go Series (operator-set delivery
   // charge, bike delivery boys) — flag it automatically, no manual step.
   if (data && data.businessType === 'groceries' && !data.goSeries) {
@@ -6261,14 +6349,14 @@ document.addEventListener('change', async ev => {
 async function postStory() {
   if (stBusy) return;
   if (!stPhoto) { stErr('Choose a photo first'); return; }
-  if (!(state.restId && state.restaurant && state.restaurant.password)) { stErr('Please log in again'); return; }
+  if (!(state.restId && window.fbAuth && window.fbAuth.auth.currentUser)) { stErr('Please log in again'); return; }
   stBusy = true; stErr('');
   const btn = document.getElementById('st-post-btn'); btn.disabled = true; btn.textContent = 'Posting...';
   const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 25000);
   try {
     const r = await fetch(NESH_API + '/stories/add', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctl.signal,
-      body: JSON.stringify({ shopId: state.restId, password: state.restaurant.password, image: stPhoto.main, thumb: stPhoto.thumb,
+      method: 'POST', headers: await window.neshShopHeaders(), signal: ctl.signal,
+      body: JSON.stringify({ shopId: state.restId, image: stPhoto.main, thumb: stPhoto.thumb,
         text: document.getElementById('st-text').value.trim(), lcItemId: document.getElementById('st-item').value || '' })
     });
     let j = null; try { j = await r.json(); } catch (e) {}
@@ -6305,7 +6393,7 @@ async function stLoadMine() {
         if (!confirm('Delete this story?')) return;
         del.disabled = true;
         try {
-          const rr = await fetch(NESH_API + '/stories/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shopId: state.restId, password: state.restaurant.password, id: s.id }) });
+          const rr = await fetch(NESH_API + '/stories/delete', { method: 'POST', headers: await window.neshShopHeaders(), body: JSON.stringify({ shopId: state.restId, id: s.id }) });
           const jj = await rr.json(); if (jj && jj.ok) { showToast('Deleted'); stLoadMine(); } else { showToast('Could not delete'); del.disabled = false; }
         } catch (e) { showToast('No network'); del.disabled = false; }
       };
@@ -6358,14 +6446,14 @@ function vdStartMsg(status, j) {
 async function postVideo() {
   if (vdBusy) return;
   if (!vdFile) { vdErr('Choose a video first'); return; }
-  if (!(state.restId && state.restaurant && state.restaurant.password)) { vdErr('Please log in again'); return; }
+  if (!(state.restId && window.fbAuth && window.fbAuth.auth.currentUser)) { vdErr('Please log in again'); return; }
   vdBusy = true; vdErr(''); vdBtn(true, 'Starting...', true); vdBar(0);
   const kind = vdKind, file = vdFile;
   let st = null;
   try {
     const r = await fetch(NESH_API + '/videos/start', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ shopId: state.restId, password: state.restaurant.password, kind: kind,
+      method: 'POST', headers: await window.neshShopHeaders(),
+      body: JSON.stringify({ shopId: state.restId, kind: kind,
         text: document.getElementById('st-text').value.trim(), lcItemId: document.getElementById('st-item').value || '', notifyMins: (kind === 'reel' ? parseInt((document.getElementById('st-timer') || {}).value, 10) || 0 : 0) })
     });
     let j = null; try { j = await r.json(); } catch (e) {}
@@ -6429,7 +6517,7 @@ async function vdLoadReels() {
         if (!confirm('Delete this reel? It will be removed for all customers.')) return;
         del.disabled = true;
         try {
-          const rr = await fetch(NESH_API + '/videos/reels/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shopId: state.restId, password: state.restaurant.password, id: s.id }) });
+          const rr = await fetch(NESH_API + '/videos/reels/delete', { method: 'POST', headers: await window.neshShopHeaders(), body: JSON.stringify({ shopId: state.restId, id: s.id }) });
           const jj = await rr.json(); if (jj && jj.ok) { showToast('Deleted'); vdLoadReels(); } else { showToast('Could not delete'); del.disabled = false; }
         } catch (e) { showToast('No network'); del.disabled = false; }
       };
@@ -7328,9 +7416,9 @@ async function nshR2DeleteOne(url) {
   try {
     let isOp = false; try { isOp = localStorage.getItem('asfood_is_operator') === '1' && !!neshOpToken(); } catch (e) {}
     const body = isOp ? { opToken: neshOpToken(), url }
-      : (state && state.restId && state.restaurant && state.restaurant.password ? { shopId: state.restId, password: state.restaurant.password, url } : null);
+      : (state && state.restId && window.fbAuth && window.fbAuth.auth.currentUser ? { shopId: state.restId, url } : null);
     if (body) {
-      const r = await fetch(NESH_API + '/photos/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const r = await fetch(NESH_API + '/photos/delete', { method: 'POST', headers: isOp ? { 'Content-Type': 'application/json' } : await window.neshShopHeaders(), body: JSON.stringify(body) });
       if (r.ok) { const j = await r.json().catch(() => ({})); if (j && j.ok) return; }
     }
   } catch (e) {}
@@ -8098,11 +8186,11 @@ function applyMenuObj(menuObj) {
 // updates = Firebase multi-path update RELATIVE to restaurants/{shopId}/menu ("itemId/price": 50, "newId": {...}, "itemId": null)
 async function neshMenuWrite(shopId, updates) {
   // ORACLE ONLY: the menu is written through the server (which keeps Firebase + Postgres in step). No direct Firebase write, no fallback.
-  if (!(shopId === state.restId && state.restaurant && state.restaurant.password)) throw new Error('Please log in again to change the menu.');
+  if (!(shopId === state.restId && window.fbAuth && window.fbAuth.auth.currentUser)) throw new Error('Please log in again to change the menu.');
   const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 15000);
   let r;
   try {
-    r = await fetch(NESH_API + '/partner/menu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shopId, password: state.restaurant.password, updates }), signal: ctl.signal });
+    r = await fetch(NESH_API + '/partner/menu', { method: 'POST', headers: await window.neshShopHeaders(), body: JSON.stringify({ shopId, updates }), signal: ctl.signal });
   } catch (e) { throw new Error('Menu server not reachable. Check the internet and try again.'); }
   finally { clearTimeout(tm); }
   if (!r.ok) throw new Error('Menu server did not accept the change (' + r.status + '). Please try again.');
@@ -9889,7 +9977,7 @@ let dueSettlements = [];
 
 function renderDueUI() {
   const settledTotal = dueSettlements.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-  const netDue = Math.max(0, dueGrossTotal - settledTotal);
+  const netDue = Math.max(0, Math.round((dueGrossTotal - settledTotal) * 100) / 100);
 
   const badge = document.getElementById('due-status-badge');
   if (badge) badge.textContent = '₹' + netDue;
@@ -9933,8 +10021,8 @@ function renderDueUI() {
 // ONLY thing that becomes due from a shop; the platform fee never does.
 function neshNormalizeTiers(raw) {
   const arr = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : []);
-  return arr.map(t => ({ min: Number(t && t.min) || 0, max: Number(t && t.max) || 0, amount: Number(t && t.amount) || 0 }))
-            .filter(t => t.amount > 0)
+  return arr.map(t => ({ min: Number(t && t.min) || 0, max: Number(t && t.max) || 0, amount: Number(t && t.amount) || 0, pct: Number(t && t.pct) || 0 }))
+            .filter(t => t.amount > 0 || t.pct > 0)
             .sort((a, b) => a.min - b.min);
 }
 function neshOrderItemsTotal(o) {
@@ -9964,7 +10052,9 @@ function neshCommissionFromTiers(o, rawTiers) {
   if (!tiers.length) return 0;
   const total = neshOrderItemsTotal(o);
   const hit = tiers.find(t => total >= t.min && (!t.max || total < t.max));
-  return hit ? hit.amount : 0;
+  if (!hit) return 0;
+  // percentage range: that % of the order's item total, rounded to paise
+  return hit.pct > 0 ? Math.round(total * hit.pct) / 100 : hit.amount;
 }
 
 // Orders that actually carry a commission (₹0 ones are left out), newest first.
@@ -10002,7 +10092,7 @@ function recomputeDueGross() {
       if (c > 0) { gross += c; count++; }
     }
   });
-  dueGrossTotal = gross;
+  dueGrossTotal = Math.round(gross * 100) / 100;
   dueOrderCount = count;
   renderDueUI();
 }
@@ -13874,6 +13964,8 @@ function fzInit() {
   const cur = sel.value;
   sel.innerHTML = '<option value="">— Select a zone —</option>' + (typeof opShopZones !== 'undefined' ? opShopZones : []).map(z => '<option value="' + z._id + '">' + escapeHtml(z.name || z._id) + '</option>').join('');
   if (cur) sel.value = cur;
+  const from = fzEl('fz-from');
+  if (from) { const was = from.value; from.innerHTML = sel.innerHTML.replace('— Select a zone —', '— Copy from which zone? —'); from.value = was; }
   if (!fzEl('fz-rows').children.length) fzRenderRows([]);
 }
 // The shop commission of a range pays part of the free delivery, so Add ₹ = delivery cost for the free km − commission (never below 0).
@@ -14053,6 +14145,73 @@ async function fzApply() {
     st.textContent = '✅ Applied to ' + foodShops.length + ' shop' + (foodShops.length === 1 ? '' : 's') + (doMart ? ' and ' + martSel.length + ' NESH Mart shop' + (martSel.length === 1 ? '' : 's') : '') + ' in ' + (z.name || zoneId) + '.';
     try { opRenderShopDeliveryList(); } catch (e) {}
   } catch (err) { st.textContent = 'Error: ' + err.message; }
+}
+// Put a saved rule (food shop deliveryCharges or a NESH Mart zone rule) into the form.
+function fzFill(c) {
+  fzEl('fz-base').value = c.baseFee || ''; fzEl('fz-perkm').value = c.perKmFee || '';
+  fzEl('fz-freekm').value = c.freeWithinKm || c.freeUnderKm || ''; fzEl('fz-freeabove').value = c.freeAbove || '';
+  fzEl('fz-smallbelow').value = c.smallCartBelow || ''; fzEl('fz-smallfee').value = c.smallCartFee || '';
+  fzRenderRows(Object.values(c.freeTiers || {}));
+}
+// Copy another zone's saved rules to the ticked shops of the selected zone and save immediately.
+// Food shops get the rule most food shops of the source zone have; NESH Mart gets the source zone's Mart rule.
+let fzCopying = false;
+async function fzCopyZone() {
+  const st = fzEl('fz-status'), note = t => { st.textContent = t; st.scrollIntoView({ block: 'nearest' }); };
+  if (fzCopying) return;
+  const zones = typeof opShopZones !== 'undefined' ? opShopZones : [];
+  const to = zones.find(x => x._id === fzEl('fz-zone').value), from = zones.find(x => x._id === fzEl('fz-from').value);
+  if (!to) return note('Select the zone to change first (top box).');
+  if (!from) return note('Pick the zone to copy from.');
+  if (to._id === from._id) return note('Both boxes have the same zone. Pick a different one to copy from.');
+  const ticked = Object.keys(to.shopIds || {}).filter(k => to.shopIds[k] && fzSel[k]).map(id => opAllPartners.find(p => p._id === id)).filter(Boolean);
+  const food = ticked.filter(p => !fzIsMart(p));
+  const martIds = ticked.filter(fzIsMart).map(p => p._id);
+  if (fzSel['NESH_STORE']) martIds.push('NESH_STORE');
+  if (!food.length && !martIds.length) return note('No shop ticked — tick the shops to apply to.');
+  const { db, ref, get, update, set } = window.fb;
+  const fromName = from.name || from._id, toName = to.name || to._id;
+  fzCopying = true; fzEl('fz-copy-btn').disabled = true;
+  try {
+    note('Reading rules of ' + fromName + '…');
+    const martRule = (await get(ref(db, 'app_config/zoneDelivery/' + from._id))).val();
+    // Read the source shops from the database: only the selected zone's shops may be loaded on screen.
+    const srcIds = Object.keys(from.shopIds || {}).filter(k => from.shopIds[k] && k !== 'NESH_STORE');
+    const src = await Promise.all(srcIds.map(async id => {
+      const [type, go, dc] = await Promise.all(['businessType', 'goSeries', 'deliveryCharges'].map(f => get(ref(db, 'restaurants/' + id + '/' + f))));
+      return { businessType: type.val(), goSeries: go.val(), dc: dc.val() };
+    }));
+    const srcFood = src.filter(p => !fzIsMart(p));
+    const counts = new Map();
+    srcFood.filter(p => p.dc).forEach(p => { const k = JSON.stringify(p.dc); counts.set(k, (counts.get(k) || 0) + 1); });
+    const best = [...counts].sort((a, b) => b[1] - a[1])[0];
+    let dc = best ? JSON.parse(best[0]) : null;
+    if (!dc && !srcFood.length && martRule) {   // source zone has no food shops: use its Mart rule
+      dc = { baseFee: martRule.baseFee || 0, perKmFee: martRule.perKmFee || 0 };
+      if (martRule.freeWithinKm) dc.freeUnderKm = martRule.freeWithinKm;
+      ['freeAbove', 'smallCartBelow', 'smallCartFee', 'freeTiers'].forEach(f => { if (martRule[f]) dc[f] = martRule[f]; });
+    }
+    const doFood = food.length > 0 && !!dc, doMart = martIds.length > 0 && !!martRule;
+    if (!doFood && !doMart) return note(fromName + ' has no saved rule for the shops you ticked. Nothing changed.');
+    let msg = 'Copy rules of "' + fromName + '" to "' + toName + '"?\n';
+    if (doFood) msg += '\nFood/other shops: ' + food.length + ' (base ₹' + (dc.baseFee || 0) + ', per km ₹' + (dc.perKmFee || 0) + ')';
+    if (doFood && counts.size > 1) msg += '\n  Note: ' + fromName + ' has ' + counts.size + ' different shop rules. Using the one on ' + best[1] + ' shop(s).';
+    if (food.length && !dc) msg += '\nFood/other shops: NOT changed (no rule in ' + fromName + ')';
+    if (doMart) msg += '\nNESH Mart shops: ' + martIds.length + ' (base ₹' + (martRule.baseFee || 0) + ', per km ₹' + (martRule.perKmFee || 0) + ')';
+    if (martIds.length && !martRule) msg += '\nNESH Mart shops: NOT changed (no Mart rule in ' + fromName + ')';
+    if (!confirm(msg + '\n\nThis REPLACES their current delivery settings.')) return note('Cancelled. Nothing changed.');
+    note('Copying…');
+    if (doFood) await Promise.all(food.map(p => update(ref(db, 'restaurants/' + p._id), { deliveryCharges: dc }).then(() => { p.deliveryCharges = dc; })));
+    if (doMart) {
+      const m = Object.assign({}, martRule, { updatedAt: Date.now(), shopIds: {} });
+      martIds.forEach(id => { m.shopIds[id] = true; });
+      await set(ref(db, 'app_config/zoneDelivery/' + to._id), m);
+    }
+    if (fzEl('fz-zone').value === to._id) fzFill(doFood ? dc : martRule);
+    try { opRenderShopDeliveryList(); } catch (e) {}
+    note('✅ Copied ' + fromName + ' → ' + toName + ': ' + (doFood ? food.length : 0) + ' food/other, ' + (doMart ? martIds.length : 0) + ' NESH Mart shop(s).');
+  } catch (err) { note('Error: ' + err.message + ' (some shops may already be updated — copy again).'); }
+  finally { fzCopying = false; fzEl('fz-copy-btn').disabled = false; }
 }
 function fzClearMart() {
   const st = fzEl('fz-status'), zoneId = fzEl('fz-zone').value;
@@ -20202,7 +20361,7 @@ function opComputeDue(p) {
   if (p.settlements) {
     Object.values(p.settlements).forEach(s => { settled += Number(s.amount) || 0; });
   }
-  return Math.max(0, gross - settled);
+  return Math.max(0, Math.round((gross - settled) * 100) / 100);   // paise-safe with % commission
 }
 // ---- Old shop/item photos waiting to be deleted from Cloudinary (entries in notif_images with src:'shop') ----
 var opShopPhotoLastCount = 0;
@@ -20959,11 +21118,14 @@ function opToggleItemAvailability(itemId) {
 }
 function opCommissionRowHtml(t) {
   const v = (x) => (x === 0 || x === undefined || x === null || x === '') ? '' : x;
-  const inp = 'style="width:30%; padding:7px; background:#f4faf5; color:#15803d; border:1px solid #cfe6d5; font-family:inherit; font-size:.8rem; margin-right:4px;"';
+  const inp = 'style="flex:1; min-width:0; padding:7px; background:#f4faf5; color:#15803d; border:1px solid #cfe6d5; font-family:inherit; font-size:.8rem;"';
+  const isPct = Number(t.pct) > 0;
   return '<div class="op-comm-row" style="display:flex; align-items:center; gap:4px; margin-bottom:6px;">' +
     '<input type="number" class="op-comm-min" min="0" step="any" inputmode="decimal" placeholder="From ₹" value="' + v(t.min) + '" ' + inp + '>' +
     '<input type="number" class="op-comm-max" min="0" step="any" inputmode="decimal" placeholder="To ₹" value="' + v(t.max) + '" ' + inp + '>' +
-    '<input type="number" class="op-comm-amt" min="0" step="any" inputmode="decimal" placeholder="Due ₹" value="' + v(t.amount) + '" ' + inp + '>' +
+    '<input type="number" class="op-comm-amt" min="0" step="any" inputmode="decimal" placeholder="Due" value="' + v(isPct ? t.pct : t.amount) + '" ' + inp + '>' +
+    '<select class="op-comm-type" style="padding:7px 2px; background:#f4faf5; color:#15803d; border:1px solid #cfe6d5; font-family:inherit; font-size:.8rem;">' +
+    '<option value="amt">₹</option><option value="pct"' + (isPct ? ' selected' : '') + '>%</option></select>' +
     '<button type="button" class="op-btn op-btn-danger" style="padding:6px 9px; margin:0;" onclick="this.closest(\'.op-comm-row\').remove()">✕</button>' +
     '</div>';
 }
@@ -21084,7 +21246,10 @@ function opSaveCommissionTiers() {
       status.textContent = 'Check every row — From, To and Due must be valid numbers (To can be blank).'; return;
     }
     if (max && max <= min) { status.textContent = 'In each row "To" must be greater than "From".'; return; }
-    tiers.push({ min, max, amount });
+    const isPct = r.querySelector('.op-comm-type').value === 'pct';
+    if (isPct && amount > 100) { status.textContent = 'Percentage cannot be more than 100.'; return; }
+    // percentage ranges are saved as `pct` (no `amount`), so an older app never reads 5% as ₹5
+    tiers.push(isPct ? { min, max, pct: amount } : { min, max, amount });
   }
   tiers.sort((a, b) => a.min - b.min);
   for (let i = 1; i < tiers.length; i++) {
@@ -23185,7 +23350,72 @@ function opCpnBuildZones() {
   });
 }
 var OP_CPN_CARDS = { food: '🍔 Food', groceries: '🛒 Groceries', mart: '🏪 NESH Mart' };
-function opCpnAllToggle(cb) { document.getElementById('op-cpn-shops').style.display = cb.checked ? 'none' : 'block'; }
+function opCpnAllToggle(cb) { document.getElementById('op-cpn-shops').style.display = cb.checked ? 'none' : 'block'; var q = document.getElementById('op-cpn-quick'); if (q) q.style.display = cb.checked ? 'none' : 'flex'; }
+var opCpnCopyShops = null, opCpnPicked = {};
+function opCpnFind() {
+  var t = document.getElementById('op-cpn-find').value.trim().toLowerCase();
+  Array.prototype.forEach.call(document.querySelectorAll('#op-cpn-shops label'), function (l) { l.style.display = l.textContent.toLowerCase().indexOf(t) > -1 ? 'block' : 'none'; });
+}
+function opCpnTickShown(on) {
+  Array.prototype.forEach.call(document.querySelectorAll('#op-cpn-shops label'), function (l) { if (l.style.display !== 'none') l.querySelector('input').checked = on; });
+  if (!on && !document.getElementById('op-cpn-find').value.trim()) opCpnCopyShops = null;
+}
+function opCpnZoneOptions() {
+  var sel = document.getElementById('op-cpn-byzone'), list = typeof opShopZones !== 'undefined' ? opShopZones : [];
+  if (sel.options.length === list.length + 1) return;
+  sel.length = 1;
+  list.forEach(function (z) { sel.add(new Option(z.name || z._id, z._id)); });
+}
+function opCpnTickZone(sel) {
+  var z = (typeof opShopZones !== 'undefined' ? opShopZones : []).filter(function (x) { return x._id === sel.value; })[0];
+  sel.value = '';
+  if (!z) return;
+  var n = 0;
+  Array.prototype.forEach.call(document.querySelectorAll('.op-cpn-shop'), function (c) { if (z.shopIds && z.shopIds[c.value]) { c.checked = true; n++; } });
+  opCpnMsg('Ticked ' + n + ' shop(s) of ' + (z.name || z._id) + '.' + (n ? '' : ' If the zone has shops, load that zone first.'));
+}
+function opCpnCopy(k, o) {   // fill the form from a coupon; Save then creates a NEW one
+  opCpnEdit(k, o);
+  opCpnEditKey = null; opCpnEditData = null; opCpnCopyShops = o.shops || null;
+  var dur = document.getElementById('op-cpn-dur'), keep = dur.querySelector('option[value="keep"]');
+  if (keep) keep.remove();
+  dur.value = '720';
+  document.getElementById('op-cpn-code').value = '';
+  document.getElementById('op-cpn-save-btn').textContent = '💾 Save coupon';
+  opCpnMsg('📋 Copied ' + o.code + '. Type a new code, change shops if needed, check the time (30 days now) and Save.');
+}
+function opCpnPickAll() {
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('.op-cpn-pick'));
+  var on = boxes.some(function (c) { return !c.checked; });
+  boxes.forEach(function (c) { c.checked = on; opCpnPicked[c.value] = on; });
+}
+function opCpnGroup(add) {
+  var fb = window.fb; if (!fb) return opCpnMsg('Not connected yet, try again.');
+  var keys = Array.prototype.map.call(document.querySelectorAll('.op-cpn-pick:checked'), function (c) { return c.value; });
+  var all = document.getElementById('op-cpn-all').checked;
+  var ids = Array.prototype.map.call(document.querySelectorAll('.op-cpn-shop:checked'), function (c) { return c.value; });
+  if (!keys.length) return opCpnMsg('Tick the coupons in the list first.');
+  if (add ? (!all && !ids.length) : (all || !ids.length)) return opCpnMsg(add ? 'Tick the shops to add.' : 'Untick All shops and tick the shops to remove.');
+  if (!confirm((add ? 'Add ' : 'Remove ') + (all ? 'ALL shops' : ids.length + ' shop(s)') + (add ? ' to ' : ' from ') + keys.length + ' coupon(s)?')) return;
+  opCpnMsg('Saving...');
+  fb.get(fb.ref(fb.db, 'app_config/coupons')).then(function (snap) {
+    var v = snap.val() || {}, up = {}, done = 0, skipped = [];
+    keys.forEach(function (k) {
+      var o = v[k]; if (!o) return;
+      if (add && all) { up[k + '/allShops'] = true; up[k + '/shops'] = null; done++; return; }
+      if (o.allShops) { if (!add) skipped.push(o.code + ' (is All shops)'); return; }
+      if (!add) {   // never leave a coupon with no shop
+        var left = Object.keys(o.shops || {}).filter(function (id) { return o.shops[id] && ids.indexOf(id) < 0; });
+        if (!left.length) { skipped.push(o.code + ' (would have no shop)'); return; }
+      }
+      ids.forEach(function (id) { up[k + '/shops/' + id] = add ? true : null; });
+      done++;
+    });
+    var after = function () { opCpnMsg('✅ ' + done + ' coupon(s) updated.' + (skipped.length ? ' Not changed: ' + skipped.join(', ') : '')); opLoadCoupons(); };
+    if (!Object.keys(up).length) return after();
+    return fb.update(fb.ref(fb.db, 'app_config/coupons'), up).then(after);
+  }).catch(function (e) { opCpnMsg('Error: ' + ((e && e.message) || 'could not save')); });
+}
 function opCpnBuildShops() {
   var box = document.getElementById('op-cpn-shops'); if (!box) return;
   box.innerHTML = '';
@@ -23200,7 +23430,8 @@ function opCpnBuildShops() {
 }
 var opCpnEditKey = null, opCpnEditData = null;   // set while an existing coupon is being edited
 function opCpnEditReset(clearMsg) {   // leave edit mode and put the form back to its blank/default state
-  opCpnEditKey = null; opCpnEditData = null;
+  opCpnEditKey = null; opCpnEditData = null; opCpnCopyShops = null;
+  if (document.getElementById('op-cpn-find')) { document.getElementById('op-cpn-find').value = ''; opCpnFind(); }
   var $ = function (id) { return document.getElementById(id); };
   ['op-cpn-code', 'op-cpn-desc', 'op-cpn-value', 'op-cpn-min', 'op-cpn-maxorder', 'op-cpn-max', 'op-cpn-total', 'op-cpn-dur-custom'].forEach(function (id) { if ($(id)) $(id).value = ''; });
   if ($('op-cpn-type')) $('op-cpn-type').value = 'flat';
@@ -23261,9 +23492,10 @@ function opCpnSave() {
   var all = document.getElementById('op-cpn-all').checked, shops = {}, n = 0;
   if (!all) Array.prototype.forEach.call(document.querySelectorAll('.op-cpn-shop:checked'), function (c) { shops[c.value] = true; n++; });
   // editing: shops that are not in the tick-list (e.g. a removed shop) keep their old value so nothing is silently lost
-  if (editKey && !all) {
+  var keepShops = editKey ? editOld.shops : opCpnCopyShops;
+  if (keepShops && !all) {
     var listed = {}; Array.prototype.forEach.call(document.querySelectorAll('.op-cpn-shop'), function (c) { listed[c.value] = true; });
-    Object.keys(editOld.shops || {}).forEach(function (id) { if (editOld.shops[id] && !listed[id] && !shops[id]) { shops[id] = true; n++; } });
+    Object.keys(keepShops).forEach(function (id) { if (keepShops[id] && !listed[id] && !shops[id]) { shops[id] = true; n++; } });
   }
   var cards = {}, zones = {}, nc = 0, nz = 0;
   Array.prototype.forEach.call(document.querySelectorAll('.op-cpn-card:checked'), function (c) { cards[c.value] = true; nc++; });
@@ -23295,7 +23527,7 @@ function opCpnSave() {
       });
     }
     data.ts = Date.now();
-    return fb.set(fb.push(fb.ref(fb.db, 'app_config/coupons')), data).then(function () { opCpnMsg('Coupon ' + code + ' saved ✅'); document.getElementById('op-cpn-code').value = ''; document.getElementById('op-cpn-desc').value = ''; document.getElementById('op-cpn-total').value = ''; document.getElementById('op-cpn-maxorder').value = ''; opLoadCoupons(); });
+    return fb.set(fb.push(fb.ref(fb.db, 'app_config/coupons')), data).then(function () { opCpnCopyShops = null; opCpnMsg('Coupon ' + code + ' saved ✅'); document.getElementById('op-cpn-code').value = ''; document.getElementById('op-cpn-desc').value = ''; document.getElementById('op-cpn-total').value = ''; document.getElementById('op-cpn-maxorder').value = ''; opLoadCoupons(); });
   }).catch(function (e) { opCpnMsg('Error: ' + ((e && e.message) || 'could not save')); });
 }
 function opLoadCoupons() {
@@ -23327,7 +23559,15 @@ function opLoadCoupons() {
       b3.onclick = function () { fb.update(fb.ref(fb.db, 'app_config/coupons/' + k), { auto: !o.auto }).then(opLoadCoupons).catch(function (e) { opCpnMsg('Error: ' + e.message); }); };
       var b4 = document.createElement('button'); b4.type = 'button'; b4.className = 'op-btn'; b4.style.cssText = 'padding:6px 10px;margin:0;'; b4.textContent = '✏️ Edit';
       b4.onclick = function () { opCpnEdit(k, o); };
-      bar.appendChild(b4); bar.appendChild(b1); bar.appendChild(b3); bar.appendChild(b2);
+      var b5 = document.createElement('button'); b5.type = 'button'; b5.className = 'op-btn'; b5.style.cssText = 'padding:6px 10px;margin:0;'; b5.textContent = '📋 Copy';
+      b5.onclick = function () { opCpnCopy(k, o); };
+      var pl = document.createElement('label'), pc = document.createElement('input');
+      pc.type = 'checkbox'; pc.className = 'op-cpn-pick'; pc.value = k; pc.checked = !!opCpnPicked[k];
+      pc.onchange = function () { opCpnPicked[k] = pc.checked; };
+      pl.appendChild(pc); pl.appendChild(document.createTextNode(' Select for group change'));
+      row.appendChild(pl);
+      bar.style.flexWrap = 'wrap';
+      bar.appendChild(b4); bar.appendChild(b5); bar.appendChild(b1); bar.appendChild(b3); bar.appendChild(b2);
       row.appendChild(h); row.appendChild(d); row.appendChild(w); row.appendChild(bar); box.appendChild(row);
     });
   }).catch(function (e) { box.innerHTML = '<p class="op-note">Could not load: ' + (e && e.message) + '</p>'; });

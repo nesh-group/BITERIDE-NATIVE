@@ -6306,10 +6306,11 @@ function shopPayAmount(o) {
   let live = null;
   arr(versions).filter(Boolean).sort((a, b) => (Number(a.from) || 0) - (Number(b.from) || 0))
     .forEach(v => { if (Number(v.from) > 0 && Number(v.from) <= (Number(o.createdAt) || 0)) live = v; });
-  const tier = arr(live && live.tiers).filter(t => t && Number(t.amount) > 0)
+  const tier = arr(live && live.tiers).filter(t => t && (Number(t.amount) > 0 || Number(t.pct) > 0))
     .find(t => itemsTotal >= (Number(t.min) || 0) && (!Number(t.max) || itemsTotal < Number(t.max)));
   const own = Math.max(0, itemsTotal - (Number(o.shopDiscountApplied) || 0));   // same rule as the shop app and Operator Panel
-  return Math.round((own - (tier ? Number(tier.amount) : 0)) * 100) / 100;
+  const comm = !tier ? 0 : (Number(tier.pct) > 0 ? Math.round(itemsTotal * Number(tier.pct)) / 100 : Number(tier.amount));
+  return Math.round((own - comm) * 100) / 100;
 }
 
 // Cash order: collect the total, pay the shop, the rest stays with the rider. UPI order: already paid online, no cash either way.
