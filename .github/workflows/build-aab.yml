@@ -29,6 +29,20 @@ jobs:
       - name: Check out the repo
         uses: actions/checkout@v4
 
+      # Driver app has its own logo + splash: resources-driver/ replaces resources/ for that build only.
+      - name: Pick this app's logo and splash
+        run: |
+          echo "ICON_BG=#FEC406" >> "$GITHUB_ENV"
+          echo "SPLASH_BG=#FFFFFF" >> "$GITHUB_ENV"
+          if [ "$KIND" = "driver" ]; then
+            for f in icon.png icon-foreground.png icon-background.png splash.png splash-dark.png splash_logo.png; do
+              test -f "resources-driver/$f" || { echo "::error::resources-driver/$f is missing"; exit 1; }
+            done
+            rm -rf resources && cp -r resources-driver resources
+            echo "ICON_BG=#010D34" >> "$GITHUB_ENV"
+            echo "SPLASH_BG=#010D34" >> "$GITHUB_ENV"
+          fi
+
       - name: Make this a single-portal app
         run: |
           python3 - <<'PYEOF'
@@ -458,8 +472,8 @@ jobs:
         run: |
           npm install -D @capacitor/assets --legacy-peer-deps
           npx capacitor-assets generate --android \
-            --iconBackgroundColor '#FEC406' --iconBackgroundColorDark '#FEC406' \
-            --splashBackgroundColor '#FFFFFF' --splashBackgroundColorDark '#FFFFFF'
+            --iconBackgroundColor "$ICON_BG" --iconBackgroundColorDark "$ICON_BG" \
+            --splashBackgroundColor "$SPLASH_BG" --splashBackgroundColorDark "$SPLASH_BG"
 
       # Android 12+ ignores the splash.png and shows its own splash (app icon on a
       # dark/default background). This makes it white with the NESH Partners logo.
@@ -469,7 +483,7 @@ jobs:
           mkdir -p android/app/src/main/res/drawable-nodpi
           cp resources/splash_logo.png android/app/src/main/res/drawable-nodpi/splash_logo.png
           python3 - << 'PYEOF'
-          import re, glob
+          import re, glob, os
           for path in glob.glob('android/app/src/main/res/values*/styles.xml'):
               s = open(path).read()
               m = re.search(r'<style name="AppTheme\.NoActionBarLaunch"[^>]*>.*?</style>', s, re.S)
@@ -478,7 +492,7 @@ jobs:
               post = re.search(r'name="postSplashScreenTheme">([^<]+)<', m.group(0))
               post = post.group(1) if post else '@style/AppTheme.NoActionBar'
               block = ('<style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n'
-                       '        <item name="windowSplashScreenBackground">#FFFFFF</item>\n'
+                       '        <item name="windowSplashScreenBackground">' + os.environ['SPLASH_BG'] + '</item>\n'
                        '        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_logo</item>\n'
                        '        <item name="postSplashScreenTheme">' + post + '</item>\n'
                        '        <item name="android:background">@drawable/splash</item>\n'
