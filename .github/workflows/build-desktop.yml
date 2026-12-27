@@ -1,0 +1,193 @@
+name: Build Shop desktop app (Windows, Mac, Linux)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, flag: --win }
+          - { os: macos-latest, flag: --mac }
+          - { os: ubuntu-latest, flag: --linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Prepare the desktop app
+        shell: bash
+        run: |
+          mkdir -p desktop && cp -r www desktop/www
+          cp order_alert.mp3 desktop/www/order_alert.mp3
+          rm -f desktop/www/driver.html desktop/www/bus.html
+          python - <<'PYEOF'
+          p = "desktop/www/partner.html"
+          h = open(p, encoding="utf-8").read()
+          a = "username === OPERATOR_USERNAME"
+          assert h.count(a) == 3, "admin login code changed"
+          h = h.replace(a, "false")
+          h = h.replace("function opEnterPanel() {", "function opEnterPanel() { return;")
+          open(p, "w", encoding="utf-8").write(h)
+          PYEOF
+          cat > desktop/package.json <<'JSON'
+          {
+            "name": "nesh-shop", "productName": "NESH Shop", "version": "1.0.0", "main": "main.js",
+            "build": { "appId": "com.neshgroup.nesh.partner.desktop", "files": ["main.js", "www/**"], "win": { "target": "nsis" }, "mac": { "target": "dmg" }, "linux": { "target": "AppImage" } }
+          }
+          JSON
+          cat > desktop/main.js <<'JS'
+          const { app, BrowserWindow, Tray, Menu, powerSaveBlocker, nativeImage } = require('electron');
+          const http = require('http'), fs = require('fs'), path = require('path');
+          const PORT = 47615, ROOT = path.join(__dirname, 'www');
+          const TYPES = { '.html':'text/html; charset=utf-8', '.js':'text/javascript', '.css':'text/css', '.json':'application/json', '.png':'image/png', '.jpg':'image/jpeg', '.svg':'image/svg+xml', '.mp3':'audio/mpeg', '.wav':'audio/wav', '.ogg':'audio/ogg' };
+          const HIDDEN = process.argv.includes('--hidden');
+          let win, tray, quitting = false;
+          app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+          if (!app.requestSingleInstanceLock()) app.quit();
+          app.on('second-instance', (e, argv) => { if (win && !argv.includes('--hidden')) { win.show(); win.focus(); } });
+
+          // Wraps the page's own startRinging/stopRinging so an order also brings the window to the front.
+          const HOOK = `(function(){
+            var s = window.startRinging, t = window.stopRinging;
+            if (typeof s !== 'function' || typeof t !== 'function') return;
+            var tone = new Audio('/order_alert.mp3'); tone.loop = true;
+            window.startRinging = function(){ var r = s.apply(this, arguments); tone.currentTime = 0; tone.play(); console.log('NESH_RING_ON'); return r; };
+            window.stopRinging = function(){ tone.pause(); console.log('NESH_RING_OFF'); return t.apply(this, arguments); };
+          })();`;
+
+          // Computer-screen layout: full width, orders side by side. The page itself is not edited.
+          const DESKTOP_CSS = `
+          @media (min-width:800px){
+            body{ display:block !important; padding:0 !important; }
+            #app{ max-width:none !important; margin:0 !important; border-radius:0 !important; box-shadow:none !important; min-height:100vh !important; }
+            /* bottom tabs become a left side menu */
+            #app:has(.bottom-tab-bar.show){ padding-left:220px; }
+            .bottom-tab-bar{ left:0 !important; top:0; bottom:0; transform:none !important; width:220px !important; max-width:220px !important;
+              flex-direction:column; justify-content:flex-start !important; align-items:stretch !important; gap:6px; padding:24px 12px !important;
+              border-top:none !important; border-right:1px solid var(--field-border); }
+            .bottom-tab-bar .tab-item{ flex:none !important; flex-direction:row !important; justify-content:flex-start !important; gap:12px !important; font-size:15px !important; padding:12px 14px !important; }
+            .screen{ max-width:760px; margin:0 auto; }
+            #screen-home, #screen-stock{ max-width:1200px; }
+            #screen-login, #screen-register, #screen-pending, #screen-rejected{ max-width:440px; padding-top:24px; }
+            .home-orders-list{ display:grid !important; grid-template-columns:repeat(auto-fill,minmax(360px,1fr)); gap:8px; align-items:start; }
+            #home-empty-text{ display:none !important; }
+          }`;
+
+          // ---- OTA: same bundle as the Shop phone app (sp-production) ----
+          const OTA = 'https://ota.neshapp.in/sp-production/';
+          let LIVE = null, ringing = false, pending = false, busy = false;
+          const otaDir = () => path.join(app.getPath('userData'), 'ota');
+          const sha = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
+          function loadSaved() {
+            try {
+              const c = JSON.parse(fs.readFileSync(path.join(otaDir(), 'current.json'), 'utf8'));
+              // a newly installed .exe wins over an older downloaded bundle
+              if (c.app === app.getVersion()) LIVE = c;
+            } catch (e) {}
+          }
+          async function get(url) {
+            const r = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(60000) });
+            if (!r.ok) throw new Error(r.status + ' ' + url);
+            return Buffer.from(await r.arrayBuffer());
+          }
+          async function checkOta() {
+            if (busy) return;
+            busy = true;
+            try {
+              const m = JSON.parse(await get(OTA + 'manifest.json'));
+              if (String(m.native_gen) !== '9' || !Array.isArray(m.files) || !m.files.some(f => f.file_name === 'partner.html')) return;
+              const version = String(m.version).replace(/[^0-9A-Za-z_.-]/g, '');
+              if (LIVE && LIVE.version === version) return;
+              const dir = path.join(otaDir(), version);
+              for (const f of m.files) {
+                const to = path.join(dir, f.file_name);
+                if (!to.startsWith(dir + path.sep)) throw new Error('bad file name');
+                const data = await get(OTA + 'files/' + f.file_hash);
+                if (sha(data) !== f.file_hash) throw new Error('checksum mismatch');
+                fs.mkdirSync(path.dirname(to), { recursive: true });
+                fs.writeFileSync(to, data);
+              }
+              LIVE = { version, dir, app: app.getVersion() };
+              fs.writeFileSync(path.join(otaDir(), 'current.json'), JSON.stringify(LIVE));
+              pending = true;
+              applyOta();
+            } catch (e) { console.log('OTA', e.message); } finally { busy = false; }
+          }
+          // never reload while an order is ringing
+          function applyOta() { if (pending && !ringing && win) { pending = false; win.webContents.reloadIgnoringCache(); } }
+          function resolveFile(rel) {
+            if (LIVE) { const f = path.join(LIVE.dir, rel); if (f.startsWith(LIVE.dir + path.sep) && fs.existsSync(f)) return f; }
+            const f = path.join(ROOT, rel);
+            return f.startsWith(ROOT + path.sep) ? f : null;
+          }
+
+          app.whenReady().then(() => {
+            http.createServer((req, res) => {
+              let rel = decodeURIComponent(req.url.split('?')[0]).replace(/^\/+/, '') || 'partner.html';
+                const f = resolveFile(rel);
+                if (!f) { res.writeHead(403); return res.end(); }
+              fs.readFile(f, (e, data) => {
+                if (e) { res.writeHead(404); return res.end(); }
+                res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+                res.end(data);
+              });
+            }).listen(PORT, '127.0.0.1', () => {
+                loadSaved();
+                setTimeout(checkOta, 10000);
+                setInterval(checkOta, 10 * 60 * 1000);
+              powerSaveBlocker.start('prevent-app-suspension'); // no sleep; the screen may still turn off
+              app.setLoginItemSettings({ openAtLogin: true });
+              // Removes the auto-restart task that an earlier test build may have created.
+              if (process.platform === 'win32') require('child_process').execFile('schtasks', ['/delete', '/f', '/tn', 'NeshShopKeepAlive'], () => {});
+              win = new BrowserWindow({ show: !HIDDEN, width: 1100, height: 800, autoHideMenuBar: true, webPreferences: { backgroundThrottling: false } });
+              win.webContents.on('did-finish-load', () => { win.webContents.insertCSS(DESKTOP_CSS); win.webContents.executeJavaScript(HOOK); });
+              if (!HIDDEN) win.maximize();
+              win.webContents.on('console-message', (e, level, msg) => {
+                if (msg === 'NESH_RING_ON') { ringing = true; win.show(); win.setAlwaysOnTop(true, 'screen-saver'); win.focus(); win.flashFrame(true); }
+                if (msg === 'NESH_RING_OFF') { ringing = false; setTimeout(applyOta, 2000); win.setAlwaysOnTop(false); win.flashFrame(false); }
+              });
+              win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
+              win.loadURL('http://localhost:' + PORT + '/partner.html');
+              app.getFileIcon(process.execPath).then((icon) => {
+                tray = new Tray(icon);
+                tray.setToolTip('NESH Shop');
+                tray.setContextMenu(Menu.buildFromTemplate([
+                  { label: 'Open', click: () => win.show() }
+                ]));
+                tray.on('click', () => win.show());
+              });
+            });
+          });
+          app.on('before-quit', () => { quitting = true; });
+          JS
+
+      - name: Number this build
+        working-directory: desktop
+        shell: bash
+        run: npm version "1.0.${{ github.run_number }}" --no-git-tag-version --allow-same-version
+
+      - name: Build the installer
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm install --save-dev electron@33.4.11 electron-builder@25.1.8
+          npx electron-builder ${{ matrix.flag }} --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nesh-shop-${{ matrix.os }}
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.dmg
+            desktop/dist/*.AppImage
