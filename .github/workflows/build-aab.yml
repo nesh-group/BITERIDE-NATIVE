@@ -183,8 +183,8 @@ jobs:
           sed -i "s#com\.android\.tools\.build:gradle:[0-9.]*#com.android.tools.build:gradle:8.9.1#" build.gradle
           sed -i -E "s/compileSdkVersion( *=)? *[0-9]+/compileSdkVersion = 36/" variables.gradle
           sed -i -E "s/targetSdkVersion( *=)? *[0-9]+/targetSdkVersion = 36/" variables.gradle
-          # play-services-location:21.4.0 requires minSdk 23+; project default (22) is too low.
-          sed -i -E "s/minSdkVersion( *=)? *[0-9]+/minSdkVersion = 23/" variables.gradle
+          # Play automatic protection needs minSdk 24+ (play-services-location needs 23+).
+          sed -i -E "s/minSdkVersion( *=)? *[0-9]+/minSdkVersion = 24/" variables.gradle
           echo "---- variables.gradle after bump ----"
           cat variables.gradle
           echo "---- AGP version after bump ----"
