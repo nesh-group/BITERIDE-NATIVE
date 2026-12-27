@@ -559,11 +559,11 @@ jobs:
         # by BOTH portals; MainActivity routes to driver.html or
         # partner.html depending on which kind of alert was tapped.
         run: |
-          PKG_PATH="android/app/src/main/java/${{ matrix.pkg_path }}"
+          PKG_PATH="android/app/src/main/java/${APP_ID//.//}"
           mkdir -p "$PKG_PATH"
 
           cat > "$PKG_PATH/AppState.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           // Tracks whether an Activity of this app is currently visible, so
           // AlertFcmService can decide whether to hand an alert to the
@@ -585,7 +585,7 @@ jobs:
           # readable even when the app process was fully killed and there's
           # no WebView/JS/network available yet to ask Firebase anything.
           cat > "$PKG_PATH/DriverTrackingPlugin.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.content.Context;
           import android.content.SharedPreferences;
@@ -727,7 +727,7 @@ jobs:
           # Uploads this driver's location to Firebase from NATIVE code, so it keeps working after the app is
           # swiped away from Recents (see the comment at the top of the class for the full reason).
           cat > "$PKG_PATH/NativeLocationService.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.app.Notification;
           import android.app.NotificationChannel;
@@ -1051,7 +1051,7 @@ jobs:
           # code already knows how to resume tracking correctly from there
           # (same nesh_driver_online_* check used on every normal app open).
           cat > "$PKG_PATH/LocationHealthCheckWorker.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
@@ -1130,7 +1130,7 @@ jobs:
           # resumes tracking once MainActivity/the WebView loads — this
           # receiver's only job is getting that code to run again.
           cat > "$PKG_PATH/BootCompletedReceiver.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.content.BroadcastReceiver;
           import android.content.Context;
@@ -1154,7 +1154,7 @@ jobs:
           EOF
 
           cat > "$PKG_PATH/MainActivity.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
@@ -1424,7 +1424,7 @@ jobs:
           EOF
 
           cat > "$PKG_PATH/RingControlPlugin.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.content.Intent;
           import com.getcapacitor.JSObject;
@@ -1588,7 +1588,7 @@ jobs:
           EOF
 
           cat > "$PKG_PATH/WaBusinessPlugin.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.content.ActivityNotFoundException;
           import android.content.Intent;
@@ -1626,7 +1626,7 @@ jobs:
           EOF
 
           cat > "$PKG_PATH/ApkInstallerPlugin.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.content.Intent;
           import android.net.Uri;
@@ -1742,7 +1742,7 @@ jobs:
           EOF
 
           cat > "$PKG_PATH/AlertFcmService.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.content.Intent;
           import androidx.annotation.NonNull;
@@ -1841,7 +1841,7 @@ jobs:
           EOF
 
           cat > "$PKG_PATH/RingingService.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.app.Notification;
           import android.app.NotificationChannel;
@@ -2181,7 +2181,7 @@ jobs:
                   // Tell RideAlertActivity (if it is showing) that this alert is over: 25 s timeout,
                   // cancel_ring, accept or skip all end up here.
                   try {
-                      Intent stopped = new Intent("${{ matrix.app_id }}.RING_STOPPED");
+                      Intent stopped = new Intent("@APP_ID@.RING_STOPPED");
                       stopped.setPackage(getPackageName());
                       stopped.putExtra("kind", currentKind);
                       stopped.putExtra("id", currentId);
@@ -2208,7 +2208,7 @@ jobs:
           EOF
 
           cat > "$PKG_PATH/RideAlertActivity.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.app.Activity;
           import android.content.BroadcastReceiver;
@@ -2248,7 +2248,7 @@ jobs:
           //             REST, same fields driver.html clears), remembers the skip for the app.
           // The popup closes by itself when the ring stops (25 s timeout, cancel_ring, taken, accept, skip).
           public class RideAlertActivity extends Activity {
-              static final String ACTION_RING_STOPPED = "${{ matrix.app_id }}.RING_STOPPED";
+              static final String ACTION_RING_STOPPED = "@APP_ID@.RING_STOPPED";
               static final String SKIP_PREFS = "nesh_native_skips";
               private static final String DB_URL = "https://texi-and-food-default-rtdb.firebaseio.com";
               private static final long OFFER_MS = 25000L;
@@ -2978,7 +2978,7 @@ jobs:
 
 
           cat > "$PKG_PATH/RingingActivity.java" << 'EOF'
-          package ${{ matrix.app_id }};
+          package @APP_ID@;
 
           import android.app.Activity;
           import android.app.KeyguardManager;
@@ -3250,7 +3250,7 @@ jobs:
                           }
                       }
                   };
-                  IntentFilter f = new IntentFilter("${{ matrix.app_id }}.RING_STOPPED");
+                  IntentFilter f = new IntentFilter("@APP_ID@.RING_STOPPED");
                   if (Build.VERSION.SDK_INT >= 33) registerReceiver(orderStopReceiver, f, Context.RECEIVER_NOT_EXPORTED);
                   else registerReceiver(orderStopReceiver, f);
               }
@@ -3477,6 +3477,9 @@ jobs:
               }
           }
           EOF
+
+          find android/app/src/main -type f \( -name "*.java" -o -name "*.xml" \) -exec sed -i "s/@APP_ID@/$APP_ID/g" {} +
+          ! grep -rn "@APP_ID@" android/app/src/main
 
       - name: Set up persistent signing keystore
         env:
