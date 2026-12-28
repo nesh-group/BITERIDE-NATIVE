@@ -505,10 +505,10 @@ jobs:
       # with dark icons (clock, battery, signal) so it blends into the app.
       # To use green instead: STATUS_BG=#16A34A and STATUS_LIGHT=false.
 
-      - name: White status bar
+      - name: Status bar colour (navy for Shop, white for Driver)
         env:
-          STATUS_BG: '#FFFFFF'
-          STATUS_LIGHT: 'true'
+          STATUS_BG: ${{ matrix.app_id == 'com.neshgroup.nesh.partner' && '#0B2545' || '#FFFFFF' }}
+          STATUS_LIGHT: ${{ matrix.app_id == 'com.neshgroup.nesh.partner' && 'false' || 'true' }}
         run: |
           python3 - << 'PYEOF'
           import re, glob, os, json
@@ -1185,7 +1185,6 @@ jobs:
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(RingControlPlugin.class);
-                  registerPlugin(ApkInstallerPlugin.class);
                   registerPlugin(WaBusinessPlugin.class);
                   registerPlugin(DriverTrackingPlugin.class);
                   super.onCreate(savedInstanceState);

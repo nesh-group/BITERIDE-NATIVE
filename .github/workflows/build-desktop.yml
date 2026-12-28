@@ -82,6 +82,13 @@ jobs:
             #home-empty-text{ display:none !important; }
           }`;
 
+          // Navy title bar that matches the app (Windows)
+          const TITLEBAR_CSS = `
+            body::before{ content:''; position:fixed; top:0; left:0; right:0; height:32px; background:#0B2545; z-index:2147483647; -webkit-app-region:drag; }
+            body{ padding-top:32px !important; }
+            .bottom-tab-bar{ top:32px; }
+            @media (max-width:799px){ .bottom-tab-bar{ top:auto; } }`;
+
           // ---- OTA: same bundle as the Shop phone app (sp-production) ----
           const OTA = 'https://ota.neshapp.in/sp-production/';
           let LIVE = null, ringing = false, pending = false, busy = false;
@@ -148,8 +155,10 @@ jobs:
               app.setLoginItemSettings({ openAtLogin: true });
               // Removes the auto-restart task that an earlier test build may have created.
               if (process.platform === 'win32') require('child_process').execFile('schtasks', ['/delete', '/f', '/tn', 'NeshShopKeepAlive'], () => {});
-              win = new BrowserWindow({ show: !HIDDEN, width: 1100, height: 800, autoHideMenuBar: true, webPreferences: { backgroundThrottling: false } });
-              win.webContents.on('did-finish-load', () => { win.webContents.insertCSS(DESKTOP_CSS); win.webContents.executeJavaScript(HOOK); });
+              win = new BrowserWindow({ show: !HIDDEN, width: 1100, height: 800, autoHideMenuBar: true, backgroundColor: '#0B2545',
+                ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#0B2545', symbolColor: '#ffffff', height: 32 } } : {}),
+                webPreferences: { backgroundThrottling: false } });
+              win.webContents.on('did-finish-load', () => { win.webContents.insertCSS(DESKTOP_CSS); if (process.platform === 'win32') win.webContents.insertCSS(TITLEBAR_CSS); win.webContents.executeJavaScript(HOOK); });
               if (!HIDDEN) win.maximize();
               win.webContents.on('console-message', (e, level, msg) => {
                 if (msg === 'NESH_RING_ON') { ringing = true; win.show(); win.setAlwaysOnTop(true, 'screen-saver'); win.focus(); win.flashFrame(true); }
