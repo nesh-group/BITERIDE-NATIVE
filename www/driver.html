@@ -1289,6 +1289,7 @@ window.handleNativeRideAction = function () { window.__nativeQ.push(Array.protot
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import { getDatabase, ref, onValue, push, set, get, update, remove, runTransaction, query, orderByChild, equalTo, startAt, endAt, limitToLast, goOffline, goOnline } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+  import { getAuth, signInWithCustomToken, signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
   // Same Firebase project as the customer app and the restaurant partner
   // app — rides written here are the exact 'rides' node the customer app's
@@ -1306,6 +1307,16 @@ window.handleNativeRideAction = function () { window.__nativeQ.push(Array.protot
   const fbApp = initializeApp(firebaseConfig);
   const db = getDatabase(fbApp);
   window.fb = { db, ref, onValue, push, set, get, update, remove, runTransaction, query, orderByChild, equalTo, startAt, endAt, limitToLast };
+
+  // ---- Driver sign-in: the server checks the password and returns a Firebase custom token (no password stays on the phone) ----
+  window.fbAuth = { auth: getAuth(fbApp), signInWithCustomToken, signOut };
+  window.neshHaveDriverAuth = async function () {
+    try {
+      const a = window.fbAuth.auth;
+      if (a.authStateReady) await Promise.race([a.authStateReady(), new Promise(r => setTimeout(r, 4000))]);
+      return !!a.currentUser;
+    } catch (e) { return false; }
+  };
 
 
   // Keep the realtime socket alive/reconnecting so a minimized driver app
@@ -1518,6 +1529,8 @@ window.handleNativeRideAction = function () { window.__nativeQ.push(Array.protot
 
   function checkForUpdate() {
     if (!window.Capacitor) return;
+    // Play Store builds have no ApkInstaller plugin: updates must come from Google Play only.
+    if (!(window.Capacitor.Plugins && window.Capacitor.Plugins.ApkInstaller)) return;
     getNativeBuild(function (nb) { checkForUpdateInner(nb); });
   }
 
@@ -1800,6 +1813,7 @@ function hasBackgroundGeolocationPlugin() {
 // Firebase writes below are UNCHANGED; this only ADDS a ping to the Oracle server, so if Oracle is down nothing breaks.
 // Switch (Firebase): app_config/oracleDriverPing = true -> all drivers | "zoneId1,zoneId2" -> only drivers of those zones | missing/false -> off.
 const ORACLE_API = 'https://api.neshapp.in';
+function neshNoPw(o) { if (o && o.password !== undefined) { o = Object.assign({}, o); delete o.password; } return o; }   // plaintext password never stays in memory / on the phone
 let oraclePingOn = false, oracleCfgAt = 0, oracleFailUntil = 0, oracleLoginBusy = false;
 
 function oracleLoadCfg() {
@@ -1966,12 +1980,14 @@ function oracleToken() {
   try { return localStorage.getItem('nesh_driver_token_for') === state.username ? localStorage.getItem('nesh_driver_token') : null; } catch (e) { return null; }
 }
 function oracleLogin() {
-  if (oracleLoginBusy || !state.username || !state.driver || !state.driver.password) return;
+  if (oracleLoginBusy || !state.username || !state.driver) return;
+  const fu = window.fbAuth && window.fbAuth.auth.currentUser;
+  if (!fu) return;
   oracleLoginBusy = true;
-  fetch(ORACLE_API + '/driver/login', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: state.username, password: state.driver.password })
-  }).then(r => r.json().catch(() => ({}))).then(j => {
+  fu.getIdToken().then(idt => fetch(ORACLE_API + '/driver/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + idt },
+    body: JSON.stringify({ username: state.username })
+  })).then(r => r.json().catch(() => ({}))).then(j => {
     if (j && j.ok && j.token) {
       try { localStorage.setItem('nesh_driver_token', j.token); localStorage.setItem('nesh_driver_token_for', state.username); } catch (e) {}
     } else oracleFailUntil = Date.now() + 10 * 60 * 1000;   // wrong/changed password or not approved: don't hammer the server
@@ -2918,7 +2934,7 @@ function listenDrivers() {
     const me = snap.val();
     if (!me) return;
     driversCache[state.username] = me;
-    state.driver = me;
+    state.driver = neshNoPw(me);
     setNativeDriverProfile();
     const zoneEl = document.getElementById('account-zone');
     if (zoneEl) zoneEl.value = state.driver.zoneName || '';
@@ -2937,7 +2953,7 @@ function listenDriversFull() {
     // account screen's read-only zone field and in-memory driver record
     // current without requiring a re-login.
     if (state.username && driversCache[state.username]) {
-      state.driver = driversCache[state.username];
+      state.driver = neshNoPw(driversCache[state.username]);
       setNativeDriverProfile();
       const zoneEl = document.getElementById('account-zone');
       if (zoneEl) zoneEl.value = state.driver.zoneName || '';
@@ -5501,8 +5517,10 @@ async function regEmailAttach(username, password, email) {
 document.getElementById('reg-email').addEventListener('input', regEmailRefresh);
 
 // ---------- Forgot password + recovery email (Gmail OTP, served by api.neshapp.in /driver/forgot/*, /driver/email/*) ----------
-function otpPost(path, body) {
-  return fetch(ORACLE_API + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+async function otpPost(path, body) {
+  const hd = { 'Content-Type': 'application/json' };
+  try { const fu = window.fbAuth && window.fbAuth.auth.currentUser; if (fu) hd.Authorization = 'Bearer ' + await fu.getIdToken(); } catch (e) {}
+  return fetch(ORACLE_API + path, { method: 'POST', headers: hd, body: JSON.stringify(body) })
     .then(r => r.json().catch(() => ({})).then(j => { j = j || {}; j.status = r.status; return j; }));
 }
 function otpErrText(j) {
@@ -5591,7 +5609,7 @@ async function recEmailSend(again) {
   if (!state.username || !state.driver) return;
   const btn = document.getElementById('account-email-send-btn'); btn.disabled = true;
   try {
-    const j = await otpPost('/driver/email/send', { username: state.username, password: state.driver.password, email });
+    const j = await otpPost('/driver/email/send', { username: state.username, email });
     if (j.ok) {
       recPendingEmail = email;
       recShow('otp');
@@ -5609,7 +5627,7 @@ async function recEmailVerify() {
   if (!/^\d{6}$/.test(otp)) { showMsg('account-email-error', 'Enter the 6-digit code'); return; }
   const btn = document.getElementById('account-email-verify-btn'); btn.disabled = true;
   try {
-    const j = await otpPost('/driver/email/verify', { username: state.username, password: state.driver.password, email, otp });
+    const j = await otpPost('/driver/email/verify', { username: state.username, email, otp });
     if (j.ok) {
       if (state.driver) state.driver.recoveryEmail = email;
       recPendingEmail = '';
@@ -5633,20 +5651,32 @@ async function doLogin() {
   const btn = document.getElementById('login-submit');
   btn.disabled = true;
   try {
+    let lr, lj;
+    try {
+      lr = await fetch(ORACLE_API + '/v1/auth/driver/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: username, password }) });
+      lj = await lr.json().catch(() => ({}));
+    } catch (e) {
+      errEl.textContent = "Couldn't log in — check your connection and try again.";
+      errEl.style.display = 'block';
+      return;
+    }
+    if (!lj || !lj.ok) {
+      errEl.textContent = lr.status === 429 ? "Too many tries. Please try again in a few minutes."
+        : (lj && lj.error === 'no_password') ? "No driver account found for this username" : "Incorrect password";
+      errEl.style.display = 'block';
+      return;
+    }
+    const fa = window.fbAuth;
+    await fa.signInWithCustomToken(fa.auth, lj.token);
     const { db, ref, get } = window.fb;
-    const snap = await get(ref(db, 'taxi_drivers/' + username));
+    const snap = await get(ref(db, 'taxi_drivers/' + lj.loginId));
     if (!snap.exists()) {
+      try { await fa.signOut(fa.auth); } catch (e) {}
       errEl.textContent = "No driver account found for this username";
       errEl.style.display = 'block';
       return;
     }
-    const rec = snap.val();
-    if (rec.password !== password) {
-      errEl.textContent = "Incorrect password";
-      errEl.style.display = 'block';
-      return;
-    }
-    logInDriver(username, rec);
+    logInDriver(lj.loginId, snap.val());
   } catch (e) {
     errEl.textContent = "Couldn't log in — check your connection and try again.";
     errEl.style.display = 'block';
@@ -5799,6 +5829,7 @@ function migrateLegacyDriverPhoto(id) {
 }
 
 function logInDriver(username, data) {
+  data = neshNoPw(data);
   migrateLegacyDriverPhoto(username);
   migrateDriverPhotoLink(username);
   state.username = username;
@@ -6803,9 +6834,18 @@ window.addEventListener('fb-ready', init);
 window.addEventListener('fb-ready', listenZonesForRegistration);
 setTimeout(() => { if (!window.fb) showScreen('login'); }, 9000);
 
-function init() {
+async function init() {
   const savedId = localStorage.getItem('nesh_driver_id');
-  if (!savedId) { showScreen('login'); return; }
+  if (!savedId) {
+    try { if (window.fbAuth && window.fbAuth.auth.currentUser) window.fbAuth.signOut(window.fbAuth.auth); } catch (e) {}
+    showScreen('login'); return;
+  }
+  if (!(await window.neshHaveDriverAuth())) {
+    // saved session from an older app version (no sign-in): log in once with the new flow
+    localStorage.removeItem('nesh_driver_id'); try { localStorage.removeItem('nesh_driver_token'); } catch (e) {}
+    localStorage.removeItem('nesh_driver_data');
+    showScreen('login'); return;
+  }
 
   const { db, ref, get } = window.fb;
   let cached = null;
