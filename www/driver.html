@@ -1313,7 +1313,18 @@ window.handleNativeRideAction = function () { window.__nativeQ.push(Array.protot
   window.neshHaveDriverAuth = async function () {
     try {
       const a = window.fbAuth.auth;
-      if (a.authStateReady) await Promise.race([a.authStateReady(), new Promise(r => setTimeout(r, 4000))]);
+      if (a.authStateReady) {
+        const ready = a.authStateReady().then(() => true);
+        const inTime = await Promise.race([ready, new Promise(r => setTimeout(() => r(false), 4000))]);
+        if (!inTime) {   // slow network is not a logout: keep the saved session, check again when sign-in has loaded
+          ready.then(() => {
+            if (a.currentUser) return;
+            ['nesh_driver_id', 'nesh_driver_token', 'nesh_driver_data'].forEach(k => localStorage.removeItem(k));
+            location.reload();
+          });
+          return true;
+        }
+      }
       return !!a.currentUser;
     } catch (e) { return false; }
   };
