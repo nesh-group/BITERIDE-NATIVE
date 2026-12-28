@@ -5981,18 +5981,9 @@ async function doLogin() {
       return { r, j };
     };
     let res;
-    try { res = await apiLogin(password); } catch (e) { showErr("Cannot reach the server. Check your internet and try again. [DEBUG " + e.name + ": " + e.message + " | " + NESH_API + "]"); return; }
+    try { res = await apiLogin(password); } catch (e) { showErr("Cannot reach the server. Check your internet and try again."); return; }
     if (!res.j.ok) {
       showErr(res.r.status === 429 ? "Too many tries. Please try again in a few minutes." : "Incorrect username or password");
-      // DEBUG (temporary): remove after finding the login problem. The password is never shown.
-      const safe = Object.assign({}, res.j); delete safe.token; delete safe.customToken;
-      let rec = '?';
-      try { const q = await fetch('https://texi-and-food-default-rtdb.firebaseio.com/restaurants/' + encodeURIComponent(username) + '.json?shallow=true');
-        const k = await q.json(); rec = q.status + (q.ok ? (k ? ' found' : ' NOT FOUND') : ' read blocked'); } catch (e) { rec = 'error ' + e.message; }
-      errEl.style.whiteSpace = 'pre-wrap'; errEl.style.wordBreak = 'break-all';
-      errEl.textContent += '\n--- DEBUG ---\nstatus: ' + res.r.status + '\nreply: ' + JSON.stringify(safe).slice(0, 300) +
-        '\nid: [' + username + ']\npassword length: ' + password.length + (password !== password.trim() ? ' (has space!)' : '') +
-        '\nDB record: ' + rec + '\napi: ' + NESH_API + '\norigin: ' + location.origin;
       return;
     }
     const fa = window.fbAuth;
@@ -22007,18 +21998,43 @@ async function registerForOrderPushNotifications() {
       if (RC && RC.canShowOverApps) {
         const askOverlay = async () => {
           try {
-            if (window.__overlayAsking) return;
             const ov = await RC.canShowOverApps();
-            if (ov && ov.granted === false) {
-              window.__overlayAsking = true;
+            let b = document.getElementById('nesh-overlay-btn');
+            let m = document.getElementById('nesh-overlay-pop');
+            if (!ov || ov.granted !== false || !state.restId) { if (b) b.remove(); if (m) m.remove(); return; }
+            // themed popup: on app start, then at most once in 10 minutes
+            if (!m && !document.hidden && Date.now() - (window.__overlayAskedAt || 0) > 600000) {
               window.__overlayAskedAt = Date.now();
-              if (confirm('App close aayirikkumbolum puthiya order varumbol items-um amount-um accept/reject-um kaanunna screen varan "Display over other apps" allow cheyyanam. Settings open cheyyatte?')) {
-                RC.requestOverlayPermission().catch(() => {});
-              }
-              window.__overlayAsking = false;
+              m = document.createElement('div');
+              m.id = 'nesh-overlay-pop';
+              m.style.cssText = 'position:fixed;inset:0;z-index:999998;background:rgba(3,14,30,.75);display:flex;align-items:center;justify-content:center;padding:24px;';
+              m.innerHTML = '<div style="width:100%;max-width:340px;background:#123A5E;border:1px solid #1D4E7A;border-radius:22px;padding:28px 22px 18px;text-align:center;color:#fff;box-shadow:0 20px 60px rgba(0,0,0,.5)">' +
+                '<div style="width:68px;height:68px;margin:0 auto 14px;border-radius:50%;background:#2F80ED;display:flex;align-items:center;justify-content:center;font-size:32px">🔔</div>' +
+                '<div style="font-size:20px;font-weight:700;margin-bottom:8px">ഒരു ഓർഡറും വിട്ടുപോകരുത്</div>' +
+                '<div style="font-size:14px;line-height:1.6;color:#A9C4E0;margin-bottom:20px">ആപ്പ് close ആണെങ്കിലും പുതിയ ഓർഡർ full screen-ൽ കാണാൻ <b style="color:#fff">Display over other apps</b> ON ആക്കുക.</div>' +
+                '<button type="button" data-a="on" style="width:100%;background:#2F80ED;color:#fff;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:700">ON ആക്കുക</button>' +
+                '<button type="button" data-a="later" style="width:100%;background:none;color:#A9C4E0;border:0;padding:12px;font-size:14px">പിന്നീട്</button></div>';
+              m.onclick = (e) => {
+                const act = e.target.getAttribute('data-a');
+                if (!act) return;
+                m.remove();
+                if (act === 'on') RC.requestOverlayPermission().catch(() => {});
+              };
+              document.body.appendChild(m);
             }
-          } catch (e) { window.__overlayAsking = false; }
+            if (b) return;
+            b = document.createElement('button');
+            b.id = 'nesh-overlay-btn'; b.type = 'button';
+            b.textContent = '🔔 Full screen order alert ON aakkuka';
+            b.style.cssText = 'position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:9000;max-width:388px;margin:auto;' +
+              'background:#2F80ED;color:#fff;border:0;border-radius:12px;padding:14px;font-weight:700;font-size:15px;';
+            b.onclick = () => RC.requestOverlayPermission().catch(() => {});
+            document.body.appendChild(b);
+          } catch (e) {}
         };
+        // show or hide the button again after returning from Settings, and after logout
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(askOverlay, 500); });
+        setInterval(askOverlay, 4000);
         setTimeout(askOverlay, 1500);
         if (!window.__overlayWatch) {
           window.__overlayWatch = true;
