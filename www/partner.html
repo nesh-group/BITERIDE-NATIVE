@@ -834,6 +834,28 @@ window.neshSaveXlsx = function (wb, filename) {
 </style>
 </head>
 <body>
+<style>
+#shop-loader{display:none;position:fixed;inset:0;z-index:9999;flex-direction:column;background:#f3f8f2;color:#14351f;text-align:center}
+html.session-boot #shop-loader{display:flex}
+#shop-loader .aw{display:flex;height:120px}
+#shop-loader .sc{display:flex;height:30px}
+#shop-loader .aw i,#shop-loader .sc i{flex:1;background:#15803d}
+#shop-loader .sc i{border-radius:0 0 30px 30px}
+#shop-loader i:nth-child(even){background:#fff}
+#shop-loader .mid{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#shop-loader .shelf{display:flex;align-items:flex-end;justify-content:center;gap:10px;width:240px;height:80px;border-bottom:10px solid #8a5a2b;margin-bottom:36px}
+#shop-loader b{width:34px;border-radius:6px;animation:shopHop 1.2s ease-in-out infinite}
+#shop-loader h1{margin:0 0 10px;font-size:32px}
+#shop-loader p{margin:0;font-size:16px;color:#3f5a47}
+#shop-loader .foot{margin:0 24px calc(40px + env(safe-area-inset-bottom,0px));font-size:14px}
+@keyframes shopHop{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-14px)}}
+@media (prefers-reduced-motion:reduce){#shop-loader b{animation:none}}
+</style>
+<div id="shop-loader" role="status">
+  <div class="aw"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="sc"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="mid"><div class="shelf"><b style="height:34px;background:#f59e0b;animation-delay:0.00s"></b><b style="height:48px;background:#15803d;animation-delay:0.18s"></b><b style="height:40px;background:#ea580c;animation-delay:0.36s"></b><b style="height:30px;background:#166534;animation-delay:0.54s"></b></div><h1>NESH Partner</h1><p>Opening your shop…</p></div>
+  <p class="foot">Getting your orders and menu ready</p>
+</div>
 
 
 
@@ -5090,9 +5112,12 @@ window.neshSaveXlsx = function (wb, filename) {
   window.neshHaveShopAuth = async function () {
     try {
       const a = window.fbAuth.auth;
-      if (a.authStateReady) await Promise.race([a.authStateReady(), new Promise(r => setTimeout(r, 4000))]);
+      if (a.authStateReady) {
+        const ready = await Promise.race([a.authStateReady().then(() => true), new Promise(r => setTimeout(() => r(false), 4000))]);
+        if (!ready) return null;   // still restoring: do NOT treat as logged out
+      }
       return !!a.currentUser;
-    } catch (e) { return false; }
+    } catch (e) { return null; }
   };
   // Forced "choose a new password" box. Resolves with the new password, or null if the shop cancels.
   window.neshAskNewPassword = function (loginId, oldPassword) {
@@ -5538,7 +5563,7 @@ function formatItemPrice(it) {
 const RESTORABLE_SCREENS = ['home', 'stock', 'account'];
 
 function showScreen(id) {
-  if (id === 'login') document.documentElement.classList.remove('session-boot');
+  document.documentElement.classList.remove('session-boot');
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   document.getElementById('screen-' + id).classList.add('active');
   window.scrollTo(0, 0);
@@ -5919,7 +5944,25 @@ async function init() {
   const savedId = isOperator ? null : localStorage.getItem('asfood_partner_id');
   if (isOperator) {
     opEnterPanel();
-  } else if (savedId && !(await window.neshHaveShopAuth())) {
+  }
+  const shopAuth = savedId ? await window.neshHaveShopAuth() : null;
+  if (savedId && shopAuth === null && window.fbAuth.auth.authStateReady) {
+    // Slow start: keep the saved shop on screen and check again when Firebase is ready.
+    window.fbAuth.auth.authStateReady().then(() => {
+      if (localStorage.getItem('asfood_partner_id') !== savedId) return;
+      if (!window.fbAuth.auth.currentUser) {
+        localStorage.removeItem('asfood_partner_id');
+        localStorage.removeItem('asfood_partner_data');
+        location.reload();
+      } else if (!sessionStorage.getItem('nesh_auth_reload')) {
+        sessionStorage.setItem('nesh_auth_reload', '1');   // reload once so live listeners attach with the sign-in
+        location.reload();
+      }
+    }).catch(() => {});
+  }
+  if (isOperator) {
+    // operator panel is already open
+  } else if (savedId && shopAuth === false) {
     // saved session from an older app version (no sign-in) -> log in once with the new flow
     localStorage.removeItem('asfood_partner_id');
     localStorage.removeItem('asfood_partner_data');
@@ -22236,10 +22279,10 @@ async function registerForOrderPushNotifications() {
               m.style.cssText = 'position:fixed;inset:0;z-index:999998;background:rgba(3,14,30,.75);display:flex;align-items:center;justify-content:center;padding:24px;';
               m.innerHTML = '<div style="width:100%;max-width:340px;background:#123A5E;border:1px solid #1D4E7A;border-radius:22px;padding:28px 22px 18px;text-align:center;color:#fff;box-shadow:0 20px 60px rgba(0,0,0,.5)">' +
                 '<div style="width:68px;height:68px;margin:0 auto 14px;border-radius:50%;background:#2F80ED;display:flex;align-items:center;justify-content:center;font-size:32px">🔔</div>' +
-                '<div style="font-size:20px;font-weight:700;margin-bottom:8px">ഒരു ഓർഡറും വിട്ടുപോകരുത്</div>' +
-                '<div style="font-size:14px;line-height:1.6;color:#A9C4E0;margin-bottom:20px">ആപ്പ് close ആണെങ്കിലും പുതിയ ഓർഡർ full screen-ൽ കാണാൻ <b style="color:#fff">Display over other apps</b> ON ആക്കുക.</div>' +
-                '<button type="button" data-a="on" style="width:100%;background:#2F80ED;color:#fff;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:700">ON ആക്കുക</button>' +
-                '<button type="button" data-a="later" style="width:100%;background:none;color:#A9C4E0;border:0;padding:12px;font-size:14px">പിന്നീട്</button></div>';
+                '<div style="font-size:20px;font-weight:700;margin-bottom:8px">Never miss an order</div>' +
+                '<div style="font-size:14px;line-height:1.6;color:#A9C4E0;margin-bottom:20px">To see new orders in full screen even when the app is closed, turn on <b style="color:#fff">Display over other apps</b>.</div>' +
+                '<button type="button" data-a="on" style="width:100%;background:#2F80ED;color:#fff;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:700">Turn on</button>' +
+                '<button type="button" data-a="later" style="width:100%;background:none;color:#A9C4E0;border:0;padding:12px;font-size:14px">Later</button></div>';
               m.onclick = (e) => {
                 const act = e.target.getAttribute('data-a');
                 if (!act) return;
@@ -22251,7 +22294,7 @@ async function registerForOrderPushNotifications() {
             if (b) return;
             b = document.createElement('button');
             b.id = 'nesh-overlay-btn'; b.type = 'button';
-            b.textContent = '🔔 Full screen order alert ON aakkuka';
+            b.textContent = '🔔 Turn on full screen order alerts';
             b.onclick = () => RC.requestOverlayPermission().catch(() => {});
             (document.getElementById('acc-alert-slot') || document.body).appendChild(b);
           } catch (e) {}
