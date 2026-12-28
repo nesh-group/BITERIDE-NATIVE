@@ -832,6 +832,7 @@ window.neshSaveXlsx = function (wb, filename) {
 .pvc-ordercard b{ display:block; font-size:.9rem; margin-bottom:3px; }
 .pvc-ordercard button{ margin-top:8px; width:100%; border:0; border-radius:8px; padding:9px; background:var(--marigold); color:#fff; font:700 .8rem 'Inter',sans-serif; cursor:pointer; }
 </style>
+<style>/* support chat and shop UPI entry removed */#support-fab,#gpay-section{display:none !important}</style>
 </head>
 <body>
 <style>
@@ -992,7 +993,7 @@ html.session-boot #shop-loader{display:flex}
       <div style="display:flex;align-items:center;gap:10px;margin:22px 0 14px;color:#888;font-size:13px">
         <span style="flex:1;height:1px;background:#ddd"></span>New restaurant partner?<span style="flex:1;height:1px;background:#ddd"></span>
       </div>
-      <button type="button" onclick="startFreshRegister()" style="width:100%;padding:14px;border:2px solid #F2B705;border-radius:14px;background:transparent;color:inherit;font:800 16px inherit;font-family:inherit;cursor:pointer">🍽️ Create Restaurant Account</button>
+      <button type="button" onclick="startFreshRegister()" style="width:100%;padding:14px;border:2px solid #F2B705;border-radius:14px;background:transparent;color:#fff;font:800 16px inherit;font-family:inherit;cursor:pointer">🍽️ Create Restaurant Account</button>
     </div>
   </section>
 
@@ -1580,7 +1581,7 @@ html.session-boot #shop-loader{display:flex}
    ['orders','🕒','Orders and timing','Open or closed, hours, minimum order',['^#shop-avail-card','^#shop-hours-card','^#shop-minorder-card','^#shop-eta-card']],
    ['delivery','🛵','Location','Shop address and map location',['^#account-address','^#zone-nav-card','^#delivery-charges-nav-card']],
    ['offers','🎁','Offers','Shop discount',['^#shop-discount-nav-card']],
-   ['money','💰','Money and payments','Due amount, earnings, UPI ID',['^#due-nav-card','^#delivery-earnings-nav-card','^#daily-earnings-nav-card','#gpay-section','#payment-pending-row','#payment-pending-list']]
+   ['money','💰','Money and payments','Due amount, earnings',['^#due-nav-card','^#delivery-earnings-nav-card','^#daily-earnings-nav-card','#gpay-section','#payment-pending-row','#payment-pending-list']]
   ];
   // '^' = move the whole padded block (direct child of the screen) that holds the element
   var found=cats.map(function(c){return c[4].map(function(q){
@@ -19477,6 +19478,36 @@ async function opAcceptOrder(shopId, orderId) {
     showToast("Couldn't accept — check connection and try again.");
   }
 }
+async function opReadyOrder(shopId, orderId) {
+  const shop = opAllPartners.find(x => x._id === shopId);
+  const o0 = shop && shop.orders && shop.orders[orderId];
+  if (!shop || !o0) { showToast('Order not found'); return; }
+  if (!confirm('Mark order #' + (o0.orderNumber || orderId) + ' for ' + (shop.restaurantName || shopId) + ' as Ready?')) return;
+  const { db, ref, get, update, runTransaction } = window.fb;
+  const path = 'restaurants/' + shopId + '/orders/' + orderId;
+  try {
+    let done = false;
+    try {
+      const tr = await runTransaction(ref(db, path + '/status'),
+        cur => ((cur === 'preparing' || cur === null) ? 'ready' : undefined));
+      done = !!tr.committed;
+    } catch (e) {
+      const st = (await get(ref(db, path + '/status'))).val();
+      if (st === 'preparing') { await update(ref(db, path), { status: 'ready' }); done = true; }
+    }
+    if (!done) { showToast('This order is no longer Preparing'); return; }
+    const o = (await get(ref(db, path))).val() || o0;
+    const post = body => fetch('https://broad-paper-6445.raise3715.workers.dev', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
+    const name = shop.restaurantName || 'the restaurant';
+    const pushPhone = o.customerAccount || o.customerPhone;
+    if (pushPhone) post({ type: 'customer', customerPhone: pushPhone, title: 'Order is ready!', body: 'Your order from ' + name + ' is ready.', orderId, restId: shopId });
+    if (shop.goSeries && o.deliveryDriverId) post({ type: 'delivery_ready', driverId: o.deliveryDriverId, orderId, restId: shopId, restName: shop.restaurantName || '', orderNumber: o.orderNumber });
+    showToast('Order #' + (o.orderNumber || orderId) + ' marked Ready');
+    try { opCloseOrderCustomerModal(); } catch (e) {}
+  } catch (e) {
+    showToast("Couldn't update — check connection and try again.");
+  }
+}
 function opTelLink(num) {
   const n = String(num || '').replace(/[^0-9+]/g, '');
   if (!n) return '';
@@ -20334,6 +20365,7 @@ function opRenderOrdersList() {
         <div class="op-order-sub">🕒 ${escapeHtml(placed)} (${timeAgo(o.createdAt || now)})</div>
         ${isLate ? '<span class="op-order-late-tag">⚠ Not accepted/rejected in 5+ min</span>' : ''}
         ${status === 'pending' ? `<button type="button" class="op-btn op-btn-push" style="margin-top:8px;" onclick="event.stopPropagation(); opAcceptOrder('${o._shopId}','${o._id}')">✅ Accept order</button>` : ''}
+        ${status === 'preparing' ? `<button type="button" class="op-btn op-btn-push" style="margin-top:8px;" onclick="event.stopPropagation(); opReadyOrder('${o._shopId}','${o._id}')">🍽️ Mark as ready</button>` : ''}
       </div>
     `;
   }).join('');
@@ -20385,8 +20417,11 @@ function opOpenOrderCustomer(shopId, orderId) {
   document.getElementById('op-oc-message').value = '';
   document.getElementById('op-oc-status').textContent = '';
   const acceptWrap = document.getElementById('op-oc-accept-wrap');
-  acceptWrap.style.display = (String(o.status || 'pending').toLowerCase() === 'pending') ? 'block' : 'none';
-  document.getElementById('op-oc-accept-btn').onclick = () => opAcceptOrder(shopId, orderId);
+  const ocStatus = String(o.status || 'pending').toLowerCase();
+  acceptWrap.style.display = (ocStatus === 'pending' || ocStatus === 'preparing') ? 'block' : 'none';
+  const ocBtn = document.getElementById('op-oc-accept-btn');
+  ocBtn.textContent = ocStatus === 'preparing' ? '🍽️ Mark as ready' : '✅ Accept this order (stops shop ringing)';
+  ocBtn.onclick = () => ocStatus === 'preparing' ? opReadyOrder(shopId, orderId) : opAcceptOrder(shopId, orderId);
   const modal = document.getElementById('op-order-customer-modal');
   modal.classList.add('show');
 
