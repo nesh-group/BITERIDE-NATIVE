@@ -1254,7 +1254,7 @@ window.neshSaveXlsx = function (wb, filename) {
   <!-- ACCOUNT -->
   <section class="screen screen-with-tabs" id="screen-account">
     <div class="px" style="padding-top:32px;">
-      <button class="btn-back" onclick="showScreen('home')">
+      <button class="btn-back" onclick="accBack()">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2F80ED" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
     </div>
@@ -1520,6 +1520,72 @@ window.neshSaveXlsx = function (wb, filename) {
     </div>
   </section>
 
+  <style>
+#screen-account .acc-page{display:none;padding-bottom:24px}
+#screen-account .acc-page.on{display:block}
+#zone-nav-card,#delivery-charges-nav-card,#shop-followers-card{display:none!important}
+#screen-account #gpay-section{margin-top:20px}
+#screen-account .acc-page[data-cat="shop"] p:not([class]){color:#fff}
+#screen-account.acc-sub>.header,#screen-account.acc-sub>.acc-home{display:none}
+#screen-account .acc-title{padding:4px 24px 0;font-size:24px;margin:0}
+#screen-account .acc-row{display:flex;align-items:center;gap:14px;width:100%;padding:15px 16px;margin-bottom:10px;border:1px solid rgba(127,160,200,.3);border-radius:14px;background:rgba(47,128,237,.09);color:#fff;text-align:left;font:inherit;cursor:pointer}
+#screen-account .acc-row i{font-style:normal;font-size:24px}
+#screen-account .acc-row span{flex:1}
+#screen-account .acc-row b{display:block;font-size:15.5px}
+#screen-account .acc-row small{display:block;font-size:12px;opacity:.72;margin-top:2px}
+#screen-account .acc-row em{font-style:normal;font-size:12px;font-weight:800;background:#E5484D;color:#fff;border-radius:20px;padding:3px 9px}
+#screen-account .acc-row em:empty{display:none}
+#nesh-overlay-btn{width:100%;margin-top:16px;background:#2F80ED;color:#fff;border:0;border-radius:12px;padding:14px;font-weight:700;font-size:15px}
+</style>
+<script>
+(function(){
+  var sc=document.getElementById('screen-account'), $=function(id){return document.getElementById(id)};
+  var cats=[
+   ['shop','🏪','Shop profile','Photos, phone number, shop link',['#rest-photo-upload-wrap','^#banner-photo-upload-wrap','#banner-photo-upload-wrap','^#banner-photo-remove-btn','^#shop-phone-card','^#rest-id-box']],
+   ['orders','🕒','Orders and timing','Open or closed, hours, minimum order',['^#shop-avail-card','^#shop-hours-card','^#shop-minorder-card','^#shop-eta-card']],
+   ['delivery','🛵','Location','Shop address and map location',['^#account-address','^#zone-nav-card','^#delivery-charges-nav-card']],
+   ['offers','🎁','Offers','Shop discount',['^#shop-discount-nav-card']],
+   ['money','💰','Money and payments','Due amount, earnings, UPI ID',['^#due-nav-card','^#delivery-earnings-nav-card','^#daily-earnings-nav-card','#gpay-section','#payment-pending-row','#payment-pending-list']]
+  ];
+  // '^' = move the whole padded block (direct child of the screen) that holds the element
+  var found=cats.map(function(c){return c[4].map(function(q){
+    var up=q[0]==='^', el=sc.querySelector(up?q.slice(1):q);
+    if(up&&q==='^#banner-photo-upload-wrap') el=el.previousElementSibling;
+    else while(up&&el&&el.parentNode!==sc) el=el.parentNode;
+    return el;
+  })});
+  var logout=$('logout-btn').parentNode;
+  var home=document.createElement('div'); home.className='px acc-home'; home.style.marginTop='18px';
+  sc.insertBefore(home,logout);
+  var title=document.createElement('h1'); title.className='title acc-title'; title.hidden=true;
+  sc.insertBefore(title,sc.children[1]);
+  var info=$('account-rest-name').parentNode; sc.insertBefore(info,home); info.classList.add('acc-home');
+  logout.classList.add('acc-home');
+  cats.forEach(function(c,n){
+    var b=document.createElement('button'); b.type='button'; b.className='acc-row';
+    b.innerHTML='<i>'+c[1]+'</i><span><b>'+c[2]+'</b><small>'+c[3]+'</small></span><em id="acc-n-'+c[0]+'"></em>›';
+    b.onclick=function(){accOpen(c[0])}; home.appendChild(b);
+    var p=document.createElement('div'); p.className='acc-page'; p.dataset.cat=c[0];
+    found[n].forEach(function(el){if(el)p.appendChild(el)});
+    sc.insertBefore(p,logout);
+  });
+  var slot=document.createElement('div'); slot.className='px'; slot.id='acc-alert-slot';
+  sc.querySelector('[data-cat="orders"]').appendChild(slot);
+  window.accOpen=function(id){
+    var c=cats.filter(function(x){return x[0]===id})[0];
+    sc.classList.toggle('acc-sub',!!c); title.hidden=!c; title.textContent=c?c[2]:'';
+    sc.querySelectorAll('.acc-page').forEach(function(p){p.classList.toggle('on',p.dataset.cat===id)});
+    window.scrollTo(0,0);
+  };
+  window.accBack=function(){ if(sc.classList.contains('acc-sub')) accOpen(''); else showScreen('home'); };
+  var due=$('due-status-badge');
+  function sync(){var t=due.textContent.trim(); $('acc-n-money').textContent=/[1-9]/.test(t)?'Due '+t:''}
+  new MutationObserver(sync).observe(due,{childList:true,characterData:true,subtree:true}); sync();
+})();
+</script>
+
+  
+
   <!-- ITEM FORM -->
   <section class="screen screen-with-tabs" id="screen-item-form">
     <div class="px" style="padding-top:32px;">
@@ -1639,7 +1705,7 @@ window.neshSaveXlsx = function (wb, filename) {
   <!-- STORY (photo, 24 hours) -->
   <section class="screen screen-with-tabs" id="screen-story">
     <div class="px" style="padding-top:32px;">
-      <button class="btn-back" onclick="showScreen('home')">
+      <button class="btn-back" onclick="stBack()">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2F80ED" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
     </div>
@@ -1677,7 +1743,151 @@ window.neshSaveXlsx = function (wb, filename) {
       <p class="hint-text" style="margin:0 0 8px;">A reel stays until you delete it here.</p>
       <div id="vd-reels"><p class="hint-text">Loading...</p></div>
     </div>
+  <div id="ig-sheet"><div><button type="button" onclick="stNew('story')">⭕ Story<small>Visible for 24 hours</small></button><button type="button" onclick="stNew('reel')">🎞️ Reel<small>Stays until you delete it</small></button><button type="button" onclick="stSheet(false)">Cancel</button></div></div>
   </section>
+
+  
+<style>
+#screen-story .header .eyebrow{display:none}
+#screen-story[data-m=""] .header,#screen-story[data-m=""] .header+div,#screen-story:not([data-m=""]) #ig-home{display:none}
+#screen-story:not([data-m="story"]) .sm,#screen-story:not([data-m="reel"]) .rm,#screen-story:not([data-m="myst"]) .ms,#screen-story:not([data-m="myre"]) .mr,#screen-story[data-m^="my"] .up,#screen-story .no{display:none!important}
+#screen-story[data-m="story"] .header+#up+div,#screen-story[data-m="reel"] .header+#up+div,#screen-story:not([data-m="story"]):not([data-m="reel"]) #up{display:none}
+#up{padding:0 24px 90px}
+#up-box{display:flex;align-items:center;justify-content:center;min-height:240px;margin-bottom:12px;border:2px dashed #3d6591;border-radius:16px;color:#fff;font-weight:700;overflow:hidden;cursor:pointer}
+#up-box img,#up-box video{width:100%;max-height:360px;object-fit:contain;background:#000}
+#up .field{margin-bottom:10px}
+#up-more{margin-top:14px;color:#fff}#up-more summary{padding:8px 0;font-weight:700}
+#screen-story #st-post-btn.off{display:none}
+#screen-story:not([data-m="reel"]) #up-more .rm{display:none}
+#ig-home{position:relative}
+#ig-create{position:absolute;top:-46px;right:24px;border:0;border-radius:22px;background:#2F80ED;color:#fff;font-weight:700;font-size:15px;padding:10px 18px}
+#ig-top{display:flex;align-items:center;gap:20px}
+#ig-av{width:88px;height:88px;border-radius:50%;object-fit:cover;background:#14385e;padding:3px;border:2px solid #456;flex:none}#ig-av.live{border-color:#E1306C}
+.ig-stat{flex:1;text-align:center;color:#fff}.ig-stat b{display:block;font-size:20px}.ig-stat small{font-size:12.5px}
+#ig-name{color:#fff;margin:10px 0 0;font-weight:700}
+#ig-stories{display:flex;gap:14px;overflow-x:auto;margin-top:16px}
+.ig-story{background:none;border:0;padding:0;color:#fff;flex:none;width:68px}
+.ig-story i{display:flex;align-items:center;justify-content:center;width:66px;height:66px;border-radius:50%;border:2px solid #E1306C;padding:2px;font-style:normal;font-size:30px}
+.ig-story i img{width:100%;height:100%;border-radius:50%;object-fit:cover}
+.ig-story small{display:block;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ig-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;margin-top:18px;padding:0 14px 90px}
+#ig-grid img{width:100%;aspect-ratio:9/16;object-fit:cover;display:block;background:#0d2745}
+.ig-cell{position:relative;border-radius:18px;overflow:hidden;background:rgba(255,255,255,.1);color:#fff}
+.ig-cell .ig-title{padding:9px 11px 10px;font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ig-cell .ig-count{position:absolute;left:0;right:0;top:0;aspect-ratio:9/16;display:flex;justify-content:space-between;align-items:flex-end;pointer-events:none}
+.ig-cell .ig-count span{flex:1;padding:22px 12px 9px;font-size:14px;font-weight:700;background:linear-gradient(transparent,rgba(0,0,0,.8))}
+.ig-cell .ig-count span+span{text-align:right}
+.ig-story .ig-count{display:block;font-size:10px;white-space:nowrap}
+#st-list div,#vd-reels div{color:#fff}
+#ig-sheet{display:none;position:fixed;inset:0;z-index:9500;background:rgba(0,0,0,.55);align-items:flex-end}
+#ig-sheet.on{display:flex}
+#ig-sheet>div{width:100%;background:#143a63;border-radius:18px 18px 0 0;padding:14px 16px calc(18px + env(safe-area-inset-bottom,0px))}
+#ig-sheet button{display:block;width:100%;padding:14px;margin-top:8px;border:0;border-radius:12px;background:rgba(255,255,255,.08);color:#fff;font-size:16px;font-weight:700}
+#ig-sheet small{display:block;font-size:12px;font-weight:400;opacity:.75}
+</style>
+<script>
+(function(){
+  var sc=document.getElementById('screen-story'), $=function(id){return document.getElementById(id)};
+  var head=sc.querySelector('.header'), body=head.nextElementSibling;
+  var home=document.createElement('div'); home.id='ig-home';
+  home.innerHTML='<button type="button" id="ig-create" onclick="stSheet(true)">＋ Create</button><div class="px"><div id="ig-top"><img id="ig-av" alt=""><div class="ig-stat"><b id="ig-posts">0</b><small>Posts</small></div><div class="ig-stat"><b id="ig-fol">0</b><small>Followers</small></div></div><p id="ig-name"></p><div id="ig-stories"></div></div><div id="ig-grid"></div>';
+  sc.insertBefore(home,head);
+  function tag(list,i,c){ if(list[i]) list[i].classList.add(c) }
+  var k=[].slice.call(body.children), v=$('st-vfile').parentNode, h=[].slice.call(v.children);
+  [0,1,3,7,8].forEach(function(i){tag(k,i,'sm')});
+  [4,5,6,9].forEach(function(i){tag(k,i,'up')});
+  tag(k,10,'ms'); tag(k,11,'ms'); tag(k,12,'mr'); tag(k,13,'mr'); tag(k,14,'mr');
+  tag(h,0,'no'); tag(h,1,'no'); tag(h,2,'rm'); tag(h,3,'rm');
+  v.querySelector('label[for="st-vfile"]').classList.add('sm');
+  v.querySelector('label[for="st-rfile"]').classList.add('rm');
+  function pic(src,alt){var m=new Image(); m.loading='lazy'; m.src=src||''; m.alt=alt||''; return m}
+  function circle(label,src,fn){
+    var b=document.createElement('button'); b.type='button'; b.className='ig-story';
+    var c=document.createElement('i'); c.appendChild(pic(src));
+    var t=document.createElement('small'); t.textContent=label; b.appendChild(c); b.appendChild(t); b.onclick=fn; return b;
+  }
+  async function get(path){
+    try{var r=await fetch(NESH_API+path+encodeURIComponent(state.restId),{cache:'no-cache'}); return (await r.json()).list||[]}catch(e){return null}
+  }
+  async function load(){
+    var r=state.restaurant||{}, row=$('ig-stories'), grid=$('ig-grid'), id=state.restId;
+    if(r.photo) $('ig-av').src=r.photo; else $('ig-av').removeAttribute('src');
+    $('ig-name').textContent=$('account-rest-name').textContent;
+    $('ig-fol').textContent=$('shop-followers-count').textContent;
+    row.textContent=''; grid.textContent=''; $('ig-posts').textContent='–';
+    var res=await Promise.all([get('/stories?shop='),get('/videos/reels?limit=50&shop=')]);
+    if(id!==state.restId) return;
+    var st=res[0]||[], posts=res[1];
+    row.textContent='';
+    st.forEach(function(x){var c=circle(x.text||'Story',x.thumb,function(){stMode('myst')}); c.dataset.id=x.id; row.appendChild(c)});
+    $('ig-av').classList.toggle('live',st.length>0);
+    grid.textContent='';
+    if(posts){ $('ig-posts').textContent=posts.length; posts.forEach(function(x){var w=document.createElement('div'); w.className='ig-cell'; w.dataset.id=x.id; var m=pic(x.poster,x.text); m.onclick=function(){stMode('myre')}; w.appendChild(m); var n=document.createElement('div'); n.className='ig-title'; n.textContent=x.text||'Reel'; w.appendChild(n); grid.appendChild(w)}) }
+    counts(st.concat(posts||[]).map(function(x){return x.id}))
+  }
+  // one simple upload page: pick -> preview -> title -> Post
+  var up=document.createElement('div'); up.id='up';
+  up.innerHTML='<label id="up-box" for="up-file"></label><input id="up-file" type="file" hidden><div id="up-main"></div><details id="up-more"><summary>More options</summary></details>';
+  sc.insertBefore(up,body);
+  var box=$('up-box'), pick=$('up-file'), main=$('up-main'), more=$('up-more'), url='', photo=$('st-post-btn');
+  function move(to,el){ if(el) to.appendChild(el) }
+  var title=$('st-text'); title.placeholder='Add a title (optional)';
+  [title.parentNode,$('vd-info'),$('vd-bar'),$('st-error'),$('vd-error'),photo,$('vd-post-btn')].forEach(function(e){move(main,e)});
+  [$('st-item').parentNode,k[6],$('st-timer').parentNode,h[3]].forEach(function(e){move(more,e)});
+  k[6].classList.remove('up');
+  photo.textContent='Post';
+  function preview(f){
+    if(url) URL.revokeObjectURL(url); url=''; box.textContent='';
+    if(!f){ box.textContent=sc.dataset.m==='reel'?'Tap to choose a video':'Tap to choose a photo or video'; return; }
+    url=URL.createObjectURL(f);
+    var m=document.createElement(/^video/.test(f.type)?'video':'img'); m.src=url; if(m.tagName==='VIDEO'){m.controls=true; m.playsInline=true} box.appendChild(m);
+  }
+  function clear(){ pick.value=''; title.value=''; stPhoto=null; photo.classList.add('off'); $('st-error').style.display='none'; vdReset(); preview(); }
+  pick.addEventListener('change',function(){
+    var f=pick.files[0]; if(!f||vdBusy) return;
+    var video=/^video/.test(f.type), reel=sc.dataset.m==='reel';
+    if(reel&&!video){ pick.value=''; showToast('A reel needs a video'); return; }
+    stPhoto=null; vdReset(); $('st-error').style.display='none'; preview(f);
+    photo.classList.toggle('off',video);
+    var to=$(video?(reel?'st-rfile':'st-vfile'):'st-file'); to.files=pick.files; to.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  function hookDone(){
+    if(window.__upHook) return; window.__upHook=true;
+    var t=window.showToast;
+    window.showToast=function(msg){ t(msg); if(/^(Story|Reel|Video story) posted$/.test(msg)&&/^(story|reel)$/.test(sc.dataset.m)){ clear(); stMode(''); } };
+  }
+  window.stNew=function(m){
+    hookDone(); stMode(m); pick.accept=m==='reel'?'video/*':'image/*,video/*';
+    if(!vdBusy){ clear(); pick.click(); }
+  };
+  async function counts(ids){
+    if(!ids.length) return;
+    try{
+      var j=await (await fetch(NESH_API+'/engage/counts?ids='+ids.slice(0,60).join(','),{cache:'no-store'})).json();
+      if(!j.ok) return;
+      home.querySelectorAll('[data-id]').forEach(function(el){
+        var c=j.counts[el.dataset.id]; if(!c) return;
+        var reel=el.classList.contains('ig-cell'), t=document.createElement(reel?'div':'span'); t.className='ig-count';
+        if(reel) t.innerHTML='<span>👁 '+(+c.views||0)+'</span><span>❤ '+(+c.likes||0)+'</span>';
+        else t.textContent='👁 '+c.views+'  ❤ '+c.likes;
+        el.appendChild(t);
+      });
+    }catch(e){}
+  }
+  window.stSheet=function(on){$('ig-sheet').classList.toggle('on',on)};
+  window.stMode=function(m){
+    stSheet(false); sc.dataset.m=m;
+    head.querySelector('.title').textContent={story:'New story',reel:'New reel',myst:'Your stories',myre:'Your reels'}[m]||'';
+    window.scrollTo(0,0); if(!m) load();
+  };
+  window.stBack=function(){
+    if($('ig-sheet').classList.contains('on')) stSheet(false);
+    else if(sc.dataset.m) stMode('');
+    else showScreen('home');
+  };
+  sc.dataset.m='';
+})();
+</script>
 
   <!-- DELIVERY ZONE -->
   <section class="screen screen-with-tabs" id="screen-zone">
@@ -6308,6 +6518,7 @@ function openStoryScreen() {
   const t = document.getElementById('st-text'); if (t) t.value = '';
   const sel = document.getElementById('st-item'); if (sel) sel.value = '';
   stFillItems();
+  if (window.stMode) stMode('');
   if (!vdBusy) vdReset();
   showScreen('story');
   stLoadMine();
@@ -6529,10 +6740,10 @@ async function vdLoadReels() {
 }
 
 // ---------- NESH OFFICIAL REELS (Operator Panel): POST /videos/start with the operator token -> shop id NESH_OFFICIAL ----------
-let nrFile = null, nrBusy = false;
+let nrFile = null, nrBusy = false, nrPhoto = null;
 function nrKind() { const c = document.querySelector('input[name="nr-kind"]:checked'); return c && c.value === 'story' ? 'story' : 'reel'; }
 function nrLabel() { return nrKind() === 'story' ? 'Upload NESH story' : 'Upload NESH reel'; }
-function nrKindChanged() { const t = nrEl('nr-text'); if (t) t.placeholder = nrKind() === 'story' ? 'Text on the story (optional)' : 'Text on the reel (optional)'; const b = nrEl('nr-btn'); if (b && !nrBusy) b.textContent = nrLabel(); }
+function nrKindChanged() { const t = nrEl('nr-text'); if (t) t.placeholder = nrKind() === 'story' ? 'Text on the story (optional)' : 'Text on the reel (optional)'; const b = nrEl('nr-btn'); if (b && !nrBusy) b.textContent = nrLabel(); const st = nrKind() === 'story', f = nrEl('nr-file'), l = document.querySelector('label[for="nr-file"]'); if (f) f.accept = st ? 'video/*,image/*' : 'video/*'; if (l) l.textContent = st ? '🖼️ Choose photo or video' : '🎞️ Choose video'; if (!st && nrFile && /^image/.test(nrFile.type) && !nrBusy) { nrFile = null; if (f) f.value = ''; nrSay('nr-info', ''); nrBtn(false); } }
 function nrEl(i) { return document.getElementById(i); }
 function nrSay(i, m, box) { const e = nrEl(i); if (!e) return; e.textContent = m || ''; if (box) e.style.display = m ? 'block' : 'none'; }
 function nrBar(p) { const b = nrEl('nr-bar'), f = nrEl('nr-fill'); if (!b || !f) return; b.style.display = p < 0 ? 'none' : 'block'; f.style.width = Math.max(0, p) + '%'; }
@@ -6542,7 +6753,13 @@ function nrReset() { nrFile = null; nrBusy = false; nrSay('nr-err', '', true); n
 document.addEventListener('change', ev => {
   const t = ev.target; if (!t || t.id !== 'nr-file') return;
   const f = t.files && t.files[0]; if (!f || nrBusy) return;
-  nrSay('nr-err', '', true); nrFile = null; nrBtn(false);
+  nrSay('nr-err', '', true); nrFile = null; nrPhoto = null; nrSay('nr-info', ''); nrBtn(false);
+  if (/^image/.test(f.type)) {
+    if (nrKind() !== 'story') { nrSay('nr-err', 'A reel needs a video.', true); t.value = ''; return; }
+    stCompress(f).then(p => { if (t.files[0] !== f || nrKind() !== 'story') return; nrPhoto = p; nrFile = f; nrSay('nr-info', 'Photo ready. Tap Upload.'); nrBtn(true, nrLabel(), false); })
+      .catch(e => { nrSay('nr-err', (e && e.message) || 'Could not read this photo', true); t.value = ''; });
+    return;
+  }
   if (f.size > 90 * 1024 * 1024) { nrSay('nr-err', 'Video is too big (' + Math.round(f.size / 1048576) + ' MB). Max 90 MB.', true); t.value = ''; return; }
   const url = URL.createObjectURL(f), v = document.createElement('video'); v.preload = 'metadata'; v.muted = true;
   let fin = false;
@@ -6555,10 +6772,18 @@ document.addEventListener('change', ev => {
 });
 async function nrPost() {
   if (nrBusy) return;
-  if (!nrFile) { nrSay('nr-err', 'Choose a video first', true); return; }
+  if (!nrFile) { nrSay('nr-err', nrKind() === 'story' ? 'Choose a photo or video first' : 'Choose a video first', true); return; }
   const tok = neshOpToken(); if (!tok) { nrSay('nr-err', 'Please log in again', true); return; }
   nrBusy = true; nrSay('nr-err', '', true); nrBtn(true, 'Starting...', true); nrBar(0);
   const file = nrFile; let st = null;
+  if (/^image/.test(file.type)) {
+    try {
+      const r = await fetch(NESH_API + '/stories/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ opToken: tok, shopId: 'NESH_OFFICIAL', image: nrPhoto.main, thumb: nrPhoto.thumb, text: (nrEl('nr-text').value || '').trim(), lcItemId: '', notifyAll: !!(nrEl('nr-notify') && nrEl('nr-notify').checked) }) });
+      let j = null; try { j = await r.json(); } catch (e) {}
+      if (!(r.ok && j && j.ok)) { nrFail('Photo story not posted (' + ((j && j.error) || r.status) + ')'); return; }
+    } catch (e) { nrFail('No network. Try again.'); return; }
+    nrReset(); showToast('NESH story posted'); nrLoadStories(); return;
+  }
   try {
     const r = await fetch(NESH_API + '/videos/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ opToken: tok, kind: nrKind(), text: (nrEl('nr-text').value || '').trim(), notifyAll: !!(nrEl('nr-notify') && nrEl('nr-notify').checked) }) });
     let j = null; try { j = await r.json(); } catch (e) {}
@@ -7084,6 +7309,7 @@ function openDeliveryChargesScreen() {
 }
 
 function openAccountScreen() {
+  if (window.accOpen) accOpen('');
   showScreen('account');
 }
 
@@ -22026,10 +22252,8 @@ async function registerForOrderPushNotifications() {
             b = document.createElement('button');
             b.id = 'nesh-overlay-btn'; b.type = 'button';
             b.textContent = '🔔 Full screen order alert ON aakkuka';
-            b.style.cssText = 'position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:9000;max-width:388px;margin:auto;' +
-              'background:#2F80ED;color:#fff;border:0;border-radius:12px;padding:14px;font-weight:700;font-size:15px;';
             b.onclick = () => RC.requestOverlayPermission().catch(() => {});
-            document.body.appendChild(b);
+            (document.getElementById('acc-alert-slot') || document.body).appendChild(b);
           } catch (e) {}
         };
         // show or hide the button again after returning from Settings, and after logout
