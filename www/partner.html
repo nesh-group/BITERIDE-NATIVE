@@ -5224,6 +5224,8 @@ window.neshSaveXlsx = function (wb, filename) {
 
   function checkForUpdate() {
     if (!window.Capacitor) return;
+    // Play Store builds have no ApkInstaller plugin: updates must come from Google Play only.
+    if (!(window.Capacitor.Plugins && window.Capacitor.Plugins.ApkInstaller)) return;
     getNativeBuild(function (nb) { checkForUpdateInner(nb); });
   }
 
@@ -5979,9 +5981,18 @@ async function doLogin() {
       return { r, j };
     };
     let res;
-    try { res = await apiLogin(password); } catch (e) { showErr("Cannot reach the server. Check your internet and try again."); return; }
+    try { res = await apiLogin(password); } catch (e) { showErr("Cannot reach the server. Check your internet and try again. [DEBUG " + e.name + ": " + e.message + " | " + NESH_API + "]"); return; }
     if (!res.j.ok) {
       showErr(res.r.status === 429 ? "Too many tries. Please try again in a few minutes." : "Incorrect username or password");
+      // DEBUG (temporary): remove after finding the login problem. The password is never shown.
+      const safe = Object.assign({}, res.j); delete safe.token; delete safe.customToken;
+      let rec = '?';
+      try { const q = await fetch('https://texi-and-food-default-rtdb.firebaseio.com/restaurants/' + encodeURIComponent(username) + '.json?shallow=true');
+        const k = await q.json(); rec = q.status + (q.ok ? (k ? ' found' : ' NOT FOUND') : ' read blocked'); } catch (e) { rec = 'error ' + e.message; }
+      errEl.style.whiteSpace = 'pre-wrap'; errEl.style.wordBreak = 'break-all';
+      errEl.textContent += '\n--- DEBUG ---\nstatus: ' + res.r.status + '\nreply: ' + JSON.stringify(safe).slice(0, 300) +
+        '\nid: [' + username + ']\npassword length: ' + password.length + (password !== password.trim() ? ' (has space!)' : '') +
+        '\nDB record: ' + rec + '\napi: ' + NESH_API + '\norigin: ' + location.origin;
       return;
     }
     const fa = window.fbAuth;
