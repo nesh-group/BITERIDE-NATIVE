@@ -6227,7 +6227,7 @@ async function doLogin() {
     // Not a shop login: ask the server whether this is the operator (no operator name is kept in this file).
     if (!res.j.ok && res.r.status !== 429) {
       const opTok = await neshOpLogin(username, password);
-      if (opTok && opTok.indexOf('pending:') === 0) { showErr('Waiting for approval. Code: ' + opTok.slice(8) + ' (log in again after approval)'); return; }
+      if (opTok && opTok.indexOf('pending:') === 0) { showErr('Waiting for approval. Code: ' + opTok.slice(8) + ' (you will be logged in automatically)'); neshOpWait(username, password, opTok.slice(8)); return; }
       if (opTok && opTok !== 'denied') {
         try { localStorage.setItem('nesh_op_token', opTok); } catch (e) {}
         localStorage.setItem('asfood_is_operator', '1');
@@ -11466,6 +11466,7 @@ async function opRegisterOperatorPush() {
     window.__opRegH = await PN.addListener('registration', async token => {
       try {
         const { db, ref, set } = window.fb;
+        localStorage.setItem('nesh_push_token', token.value);
         opDeviceKey = String(token.value).replace(/[.$#\[\]\/]/g, '_');
         await set(ref(db, 'operator_devices/' + opDeviceKey), { token: token.value, updatedAt: Date.now(), fs: 2, sound: localStorage.getItem('op_alert_sound') === '1' ? 1 : 0, vibrate: localStorage.getItem('op_alert_vibrate') === '1' ? 1 : 0 });
       } catch (e) {}
@@ -15187,10 +15188,56 @@ function neshDeviceKey() {   // secret of this phone, made once
   if (!k) { k = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''); localStorage.setItem('nesh_dev_key', k); }
   return k;
 }
+// waiting phone: a popup that cannot be closed asks the name, then the panel opens by itself once approved
+let neshOpAsk = { name: '', code: '' };
+function neshOpWait(username, password, code) {
+  if (document.getElementById('nesh-ask')) return;
+  neshOpAsk = { name: '', code: code };
+  const box = document.createElement('div');
+  box.id = 'nesh-ask';
+  box.style.cssText = 'position:fixed;inset:0;z-index:100000;overflow:auto;background:linear-gradient(160deg,#0b2545,#123f73);color:#fff;padding:48px 24px;text-align:center;font:17px sans-serif';
+  box.innerHTML = '<div style="font-size:44px">🛡️</div><div style="letter-spacing:5px;font-size:13px;color:#6fb0ff;margin-top:8px">NESH PARTNERSHIP</div><h2 style="margin:8px 0 6px;font-size:28px">Operator access</h2><p style="margin:0 0 24px;color:#b9d3f3">Enter your name to request approval</p><input maxlength="40" placeholder="Your name" autocomplete="name" style="width:100%;padding:16px;font-size:18px;box-sizing:border-box;border:0;border-radius:14px;background:#fff;color:#0b2545;text-align:center"><button style="width:100%;margin-top:14px;padding:16px;font:bold 18px sans-serif;border:0;border-radius:14px;background:#f2b705;color:#0b2545">Send request</button><p style="color:#b9d3f3"></p>';
+  document.body.appendChild(box);
+  const input = box.querySelector('input'), btn = box.querySelector('button'), msg = box.querySelectorAll('p')[1];
+  const card = document.createElement('div');
+  card.style.cssText = 'margin:0 0 28px;padding:20px 8px;border-radius:18px;background:#13395e;box-shadow:0 8px 24px rgba(0,0,0,.35)';
+  card.innerHTML = '<div style="font-size:13px;letter-spacing:3px;color:#9cc4f5;margin-bottom:12px">YOUR CODE</div><div style="display:flex;justify-content:center;gap:6px"></div>';
+  String(code).split('').forEach((n, i) => {
+    const d = document.createElement('span'); d.textContent = n;
+    d.style.cssText = 'width:40px;line-height:54px;border-radius:10px;background:#fff;color:#0b2545;font:bold 30px monospace' + (i === 3 ? ';margin-left:10px' : '');
+    card.lastChild.appendChild(d);
+  });
+  card.style.marginTop = '24px'; box.appendChild(card);
+  btn.onclick = async () => {
+    const name = input.value.trim();
+    if (!name) return;
+    neshOpAsk.name = name; input.disabled = btn.disabled = true;
+    msg.textContent = 'Waiting for approval…';
+    for (;;) {
+      const t = await neshOpLogin(username, password);
+      if (t && t.indexOf('pending:') === 0 && t.slice(8) !== code) break;   // rejected
+      if (t === 'denied') break;
+      if (t && t.indexOf('pending:') !== 0) {
+        box.remove(); neshOpAsk = { name: '', code: '' };
+        localStorage.setItem('nesh_op_token', t);
+        localStorage.setItem('asfood_is_operator', '1');
+        document.getElementById('login-username').value = '';
+        document.getElementById('login-password').value = '';
+        document.getElementById('login-error').style.display = 'none';
+        opEnterPanel();
+        return;
+      }
+      await new Promise(r => setTimeout(r, 5000));
+    }
+    box.remove(); neshOpAsk = { name: '', code: '' };
+    const e = document.getElementById('login-error');
+    e.textContent = 'Request was not approved.'; e.style.display = 'block';
+  };
+}
 async function neshOpLogin(username, password) {
   const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 8000);
   try {
-    const r = await fetch(NESH_API + '/operator/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password, device: neshDeviceKey(), model: navigator.userAgent.slice(0, 120) }), signal: ctl.signal });
+    const r = await fetch(NESH_API + '/operator/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password, device: neshDeviceKey(), model: navigator.userAgent.slice(0, 120), name: neshOpAsk.name, code: neshOpAsk.code }), signal: ctl.signal });
     if (r.status === 403) { const w = await r.json(); return 'pending:' + w.code; }
     if (r.status === 401) return 'denied';
     if (!r.ok) return null;
@@ -24164,7 +24211,7 @@ window.neshPwBox = function (mode) {
     var t=localStorage.getItem('nesh_op_token');
     if(!t||localStorage.getItem('asfood_is_operator')!=='1'){btn.style.display=box.style.display='none';return;}
     try{
-      var r=await fetch('https://api.neshapp.in/operator/devices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({token:t},extra))});
+      var r=await fetch('https://api.neshapp.in/operator/devices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({token:t,push:localStorage.getItem('nesh_push_token')||''},extra))});
       if(!r.ok){btn.style.display=box.style.display='none';return;}
       draw(await r.json(),!!extra);
     }catch(e){}
@@ -24178,11 +24225,11 @@ window.neshPwBox = function (mode) {
     box.textContent='';
     el('button','✕ Close',function(){box.style.display='none';});
     d.devices.forEach(function(x){
-      el('h3',x.approved?x.name+(x.main?' (main)':''):'New phone, code '+x.code);
+      el('h3',x.approved?x.name+(x.main?' (main)':''):(x.asked||'New phone')+', code '+x.code);
       el('div',x.model);
       if(!x.approved){
         var s=el('select','');
-        ['Select name'].concat(d.names).forEach(function(n,i){var o=document.createElement('option');o.textContent=n;o.value=i?n:'';s.appendChild(o);});
+        ['Select name'].concat(d.names,x.asked&&d.names.indexOf(x.asked)<0?[x.asked]:[]).forEach(function(n,i){var o=document.createElement('option');o.textContent=n;o.value=i?n:'';o.selected=!!i&&n===x.asked;s.appendChild(o);});
         el('button','✅ Approve',function(){if(s.value)call({action:'approve',id:x.id,name:s.value});});
       }
       if(x.id!==d.me)el('button',x.approved?'Remove':'Reject',function(){call({action:'remove',id:x.id});});
