@@ -4503,7 +4503,7 @@ html.session-boot #shop-loader{display:flex}
     </div>
     <div class="op-section-body">
       <p class="op-note">Upload a design file for the <b>Pravasi Hampers</b> screens. The new design <b>replaces the old one</b> in the customer app right away — no app update needed.</p>
-      <p class="op-note"><b>.css file</b> (with the <code>@card</code> / <code>@list</code> / <code>@shop</code> sections): replaces only the CSS.<br><b>.html file</b> (pravasi-layout.html, parts marked <code>&lt;!-- @shop --&gt;</code>, <code>@card</code>, <code>@hero</code>, <code>@top</code>, <code>@bottom</code>, <code>@empty</code>): replaces only the layout — the shop card template and the blocks around the list.<br><b>.json file</b> (pravasi-data.json): replaces all CSS + layout (shop card template, banners areas, hide list). Texts (title, tagline, icon, greeting…) change only if they are in the file.<br>Shops list, order and the Operator banner are <b>never</b> touched by an upload.</p>
+      
 
       <div class="op-note" style="margin:0 0 14px;padding:12px;border:1px solid currentColor;border-radius:10px;">
         <b>Screen settings</b> (Pravasi Hampers screen)<br>
@@ -4521,15 +4521,7 @@ html.session-boot #shop-loader{display:flex}
         <span id="op-pl-status" style="margin-left:8px;"></span>
       </div>
 
-      <input type="file" id="op-pd-file" accept=".css,.json,.html,text/css,application/json,text/html" onchange="opPdPickFile(event)" style="margin-bottom:10px;">
-      <div id="op-pd-summary" class="op-note" style="margin:0 0 10px;"></div>
-
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button type="button" class="op-btn op-btn-push" id="op-pd-apply" onclick="opApplyPravasiDesign()" disabled>✅ Replace design in the app</button>
-        <button type="button" class="op-btn" id="op-pd-undo" onclick="opUndoPravasiDesign()" disabled>↩ Undo last upload</button>
-        <button type="button" class="op-btn" onclick="opPdDownloadCurrent()">⬇ Download current design</button>
-      </div>
-      <p class="op-note" id="op-pd-status" style="margin-top:10px;"></p>
+      
     </div>
   </div>
 
@@ -11054,7 +11046,12 @@ function checkForPartnerAppUpdate() {
   const tryCheck = () => {
     if (!window.fb) { setTimeout(tryCheck, 500); return; }
     const { db, ref, get } = window.fb;
-    get(ref(db, 'app_config/html')).then(snap => {
+    get(ref(db, 'app_config/html/version')).then(v => {
+      // read only the small version number first; download the code only when it is newer
+      if (!(v.val() > parseInt(localStorage.getItem('asfood_partner_html_version') || '0', 10))) return null;
+      return get(ref(db, 'app_config/html'));
+    }).then(snap => {
+      if (!snap) return;
       const data = snap.val();
       const localVersion = parseInt(localStorage.getItem('asfood_partner_html_version') || '0', 10);
       if (data && data.version && data.version > localVersion && data.code) {
@@ -13232,75 +13229,20 @@ function opPdParse(fileName, text) {
   if (!Object.keys(set).length && !clear.length) throw new Error('Nothing to upload in this file.');
   return { name: fileName, set, clear, ignored };
 }
-function opPdPickFile(e) {
-  const f = e.target.files && e.target.files[0];
-  const status = document.getElementById('op-pd-status'), box = document.getElementById('op-pd-summary'), btn = document.getElementById('op-pd-apply');
-  opPdPending = null; btn.disabled = true; box.innerHTML = ''; status.textContent = '';
-  if (!f) return;
-  if (f.size > 300000) { status.textContent = 'File is too big (max 300 KB).'; return; }
-  const r = new FileReader();
-  r.onload = () => {
-    try {
-      opPdPending = opPdParse(f.name, String(r.result));
-      const s = opPdPending, ks = Object.keys(s.set);
-      box.innerHTML = '<b>' + escapeHtml(s.name) + '</b><br>'
-        + '✅ Will replace: ' + (ks.length ? ks.map(k => escapeHtml(k) + (typeof s.set[k] === 'string' ? ' (' + s.set[k].length + ' chars)' : '')).join(', ') : '—') + '<br>'
-        + '🧹 Will clear (old value removed): ' + (s.clear.length ? s.clear.map(escapeHtml).join(', ') : '—') + '<br>'
-        + (s.ignored.length ? '⏭ Ignored (not design): ' + s.ignored.map(escapeHtml).join(', ') : '');
-      btn.disabled = false;
-      status.textContent = 'Check the list, then press Replace.';
-    } catch (err) { status.textContent = err.message; }
-  };
-  r.onerror = () => { status.textContent = 'Could not read the file.'; };
-  r.readAsText(f);
-}
+
 function opLoadPravasiDesign() {
-  const status = document.getElementById('op-pd-status');
-  opPdPending = null;
-  document.getElementById('op-pd-file').value = '';
-  document.getElementById('op-pd-summary').innerHTML = '';
-  document.getElementById('op-pd-apply').disabled = true;
-  status.textContent = 'Loading...';
+  const status = document.getElementById('op-pl-status');
   const { db, ref, get } = window.fb;
-  get(ref(db, 'pravasi')).then(snap => {
-    const c = snap.val() || {};
-    document.getElementById('op-pd-undo').disabled = !c.designBackup;
-    { const l = c.layout || {}, on = (v, d) => v === undefined || v === null ? d : (v === true || v === 'true');
-      document.getElementById('op-pl-food').checked = l.look === 'food';
-      document.getElementById('op-pl-items').checked = on(l.showItems, true);
-      document.getElementById('op-pl-shops').checked = on(l.showShops, false);
-      document.getElementById('op-pl-mart').checked = on(l.hideMartBanners, true);
-      document.getElementById('op-pl-abroad').checked = on(l.abroadDirect, true); }
-    status.textContent = c.designMeta && c.designMeta.updatedAt
-      ? 'Current design: ' + c.designMeta.name + ' — uploaded ' + c.designMeta.updatedAt + '.'
-      : 'No design file uploaded from here yet.';
+  get(ref(db, 'pravasi/layout')).then(snap => {
+    const l = snap.val() || {}, on = (v, d) => v === undefined || v === null ? d : (v === true || v === 'true');
+    document.getElementById('op-pl-food').checked = l.look === 'food';
+    document.getElementById('op-pl-items').checked = on(l.showItems, true);
+    document.getElementById('op-pl-shops').checked = on(l.showShops, false);
+    document.getElementById('op-pl-mart').checked = on(l.hideMartBanners, true);
+    document.getElementById('op-pl-abroad').checked = on(l.abroadDirect, true);
   }).catch(err => { status.textContent = 'Error: ' + err.message; });
 }
-function opApplyPravasiDesign() {
-  const status = document.getElementById('op-pd-status');
-  const s = opPdPending; if (!s) { status.textContent = 'Choose a file first.'; return; }
-  const { db, ref, get, update } = window.fb;
-  status.textContent = 'Replacing...';
-  get(ref(db, 'pravasi')).then(snap => {
-    const cur = snap.val() || {};
-    const keys = Object.keys(s.set).concat(s.clear);
-    const old = {};
-    keys.forEach(k => { if (cur[k] !== undefined) old[k] = cur[k]; });
-    const upd = {};
-    Object.keys(s.set).forEach(k => { upd[k] = s.set[k]; });
-    s.clear.forEach(k => { upd[k] = null; });
-    upd.designBackup = { at: new Date().toLocaleString(), keys, data: old };
-    upd.designMeta = { name: s.name, updatedAt: new Date().toLocaleString() };
-    return update(ref(db, 'pravasi'), upd);
-  }).then(() => {
-    opPdPending = null;
-    document.getElementById('op-pd-file').value = '';
-    document.getElementById('op-pd-apply').disabled = true;
-    document.getElementById('op-pd-undo').disabled = false;
-    document.getElementById('op-pd-summary').innerHTML = '';
-    status.textContent = 'Done — the old design is replaced. Customers see the new Pravasi design now. (Undo is available.)';
-  }).catch(err => { status.textContent = 'Error: ' + err.message + (/permission/i.test(err.message) ? ' (Firebase rules must allow writing to "pravasi".)' : ''); });
-}
+
 function opPravasiPreset(kind) {
   const set = (id, v) => { document.getElementById(id).checked = v; };
   if (kind === 'food') { set('op-pl-food', true); set('op-pl-items', false); set('op-pl-shops', true); set('op-pl-mart', true); }
@@ -13525,33 +13467,8 @@ function opSavePravasiLayout() {
   }).then(() => { st.textContent = 'Saved — customers see it now.'; })
     .catch(err => { st.textContent = 'Error: ' + err.message + (/permission/i.test(err.message) ? ' (Firebase rules must allow writing to "pravasi".)' : ''); });
 }
-function opUndoPravasiDesign() {
-  const status = document.getElementById('op-pd-status');
-  const { db, ref, get, update } = window.fb;
-  status.textContent = 'Restoring...';
-  get(ref(db, 'pravasi')).then(snap => {
-    const b = (snap.val() || {}).designBackup;
-    if (!b) { status.textContent = 'Nothing to undo.'; return; }
-    const upd = {};
-    (b.keys || []).forEach(k => { upd[k] = (b.data && b.data[k] !== undefined) ? b.data[k] : null; });
-    upd.designBackup = null;
-    upd.designMeta = { name: 'restored previous design', updatedAt: new Date().toLocaleString() };
-    return update(ref(db, 'pravasi'), upd).then(() => {
-      document.getElementById('op-pd-undo').disabled = true;
-      status.textContent = 'Restored — the design before the last upload is back.';
-    });
-  }).catch(err => { status.textContent = 'Error: ' + err.message; });
-}
-function opPdDownloadCurrent() {
-  const status = document.getElementById('op-pd-status');
-  const { db, ref, get } = window.fb;
-  get(ref(db, 'pravasi')).then(snap => {
-    const c = snap.val() || {}, out = {};
-    OP_PD_TEXT_KEYS.concat(OP_PD_STYLE_KEYS).forEach(k => { if (c[k] !== undefined) out[k] = c[k]; });
-    return neshSaveBlob(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }), 'pravasi-design.json')
-      .then(r => { status.textContent = r === 'cancelled' ? '' : (r === 'downloaded' ? 'Downloaded the current design.' : 'Design file ready ✓'); });
-  }).catch(err => { status.textContent = 'Error: ' + err.message; });
-}
+
+
 
 /* ---- Driver app settings: /driver_config { supportPhone, incentiveAmount, incentiveText, updatedAt } ---- */
 function opLoadDriverConfig() {
@@ -16691,6 +16608,32 @@ function opCatPhotoPicked(input) {
 
 function opNeshItemKey(g) { return (g.name || '').trim().toLowerCase() + '|' + (g.unit || 'piece'); }
 
+async function opPhotoToR2(dataUrl) {
+  return uploadPhotoToCloudinary(await (await fetch(dataUrl)).blob());
+}
+const opMovedPhotos = new Set();
+async function opMoveCategoryPhotos(list) {
+  const { db, ref, update } = window.fb;
+  for (const c of list) {
+    if (c.image.indexOf('data:') !== 0 || opMovedPhotos.has('c' + c.id)) continue;
+    opMovedPhotos.add('c' + c.id);
+    try { await update(ref(db, 'app_config/neshStoreCategories/' + c.id), { image: await opPhotoToR2(c.image) }); }
+    catch (e) { console.log('Category photo not moved:', c.name, e && e.message); }
+  }
+}
+async function opMoveDriverPhotos(list) {
+  const { db, ref, get, update } = window.fb;
+  for (const d of list) {
+    if (d.photoUrl || opMovedPhotos.has('d' + d._id)) continue;
+    opMovedPhotos.add('d' + d._id);
+    try {
+      const v = (await get(ref(db, 'driver_photos/' + d._id))).val() || d.photo;
+      if (typeof v !== 'string' || v.indexOf('data:image') !== 0) continue;
+      await update(ref(db, 'taxi_drivers/' + d._id), { photoUrl: await opPhotoToR2(v) });
+    } catch (e) { console.log('Driver photo not moved:', d._id, e && e.message); }
+  }
+}
+
 function opListenNeshCategories() {
   const { db, ref, onValue } = window.fb;
   onValue(ref(db, 'app_config/neshStoreCategories'), snap => {
@@ -16701,6 +16644,7 @@ function opListenNeshCategories() {
     });
     list.sort((a, b) => (a.order - b.order) || a.name.localeCompare(b.name));
     opNeshCategories = list;
+    opMoveCategoryPhotos(list);
     const sec = document.getElementById('op-section-nesh-categories');
     if (sec && sec.classList.contains('active')) opRenderNeshCategories();
   });
@@ -16812,6 +16756,7 @@ async function opSaveCategoryEditor() {
   say('Saving…', 'var(--marigold)');
   try {
     const { db, ref, push, set, update } = window.fb;
+    if (opCatPhoto && opCatPhoto.indexOf('data:') === 0) opCatPhoto = await opPhotoToR2(opCatPhoto);
     if (opCatEditingId) {
       await update(ref(db, 'app_config/neshStoreCategories/' + opCatEditingId), { name, items: keys, image: opCatPhoto || null });
     } else {
@@ -18745,6 +18690,7 @@ function opListenDrivers() {
     const list = [];
     snap.forEach(child => { list.push(Object.assign({ _id: child.key }, child.val())); });
     opAllDrivers = list;
+    opMoveDriverPhotos(list);
     opRenderDriversList();
     opUpdateDriversHomeBadge();
     if (opCurrentDriverId && document.getElementById('op-driver-modal').classList.contains('show')) {
