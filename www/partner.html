@@ -2265,6 +2265,11 @@ html.session-boot #shop-loader{display:flex}
           <h3>Switch App</h3>
           <p>Go back to the app selection screen</p>
         </div>
+        <div class="op-home-card" id="op-log-card" onclick="opOpenLog()" style="display:none;">
+          <div class="op-home-icon">📋</div>
+          <h3>Operator Log</h3>
+          <p>Who did what, last 24 hours</p>
+        </div>
         <div class="op-home-card" onclick="opOpenSection('orders')" style="position:relative;">
           <span class="op-home-badge" id="op-orders-home-badge" style="display:none;"></span>
           <div class="op-home-icon">🧾</div>
@@ -5871,7 +5876,7 @@ async function handlePopupOrderAction(orderId, action) {
   try {
     const { db, ref, update, get } = window.fb;
     const orderRef = ref(db, 'restaurants/' + state.restId + '/orders/' + orderId);
-    await update(orderRef, { status: 'preparing' });
+    await update(orderRef, { status: 'preparing' }); shopLog(orderId);
     clearDeliveredNotifications();
     // Accepting here writes 'preparing' directly (skipping updateOrderStatus),
     // so fire the "Order confirmed!" customer push ourselves — otherwise the
@@ -5922,7 +5927,7 @@ async function confirmReasonModal() {
     return;
   }
   const orderId = reasonModalOrderId;
-  const newStatus = reasonModalStatus;
+  const newStatus = reasonModalStatus; shopLog(orderId);
   closeReasonModal();
   try {
     const { db, ref, update } = window.fb;
@@ -9864,7 +9869,7 @@ function renderOrderDetail(o) {
   });
 }
 
-async function updateOrderStatus(id, newStatus, orderData) {
+async function updateOrderStatus(id, newStatus, orderData) { shopLog(id);
   try {
     const { db, ref, update } = window.fb;
     const updates = { status: newStatus };
@@ -12254,6 +12259,7 @@ async function opNsApi(method, path, body) {
     if (r.status === 401) { try { localStorage.removeItem('nesh_op_token'); } catch (e) {} neshOpForceLogout(); throw new Error('Session expired - log in again.'); }
     let j = {}; try { j = await r.json(); } catch (e) {}
     if (!r.ok) throw new Error(j && j.error ? 'Server did not accept it (' + j.error + ')' : 'Server error ' + r.status);
+    if (method !== 'GET') opLog(method === 'POST' && body && body.once_date ? 'Sent/scheduled one-time notification' : ({ POST: 'Added', PUT: 'Changed', DELETE: 'Deleted' })[method] + ' notification ' + path.split('/')[1], (body && body.title) || path);
     return j;
   } catch (e) {
     if (e && e.name === 'AbortError') throw new Error('Server did not answer. Try again.');
@@ -12571,6 +12577,7 @@ function opSendBroadcastNotification() {
         return;
       } else {
         status.textContent = 'Sent to ' + where + '! ✅' + (_custViaOracle ? ' (customers: goes out within about 1 minute)' : '');
+        if (_restAud.length) opLog('Pushed notification to ' + _restAud.join(', '), title);
       }
       if (window.opNotifImgId && image && image === window.opNotifImgUrl) {
         try { window.fb.update(window.fb.ref(window.fb.db, 'notif_images/' + window.opNotifImgId), { expiresAt: Date.now() + 24 * 3600000, sent: true }); } catch (e3) {}
@@ -17304,7 +17311,7 @@ function opDeleteGroceryOrder(orderId, label) {
   if (!confirm('Delete order #' + label + '? This cannot be undone.')) return;
   const { db, ref, remove } = window.fb;
   remove(ref(db, 'groceryOrderQueue/' + orderId)).then(() => {
-    showToast('Order #' + label + ' deleted');
+    showToast('Order #' + label + ' deleted'); opLog('Deleted grocery order', '#'+label);
     if (opGroceriesAssignOrderId === orderId) {
       opGroceriesAssignOrderId = null;
       document.getElementById('op-groceries-assign-modal').classList.remove('show');
@@ -17512,6 +17519,7 @@ async function opAssignGroceryOrder(orderId, shopId) {
     }).catch(() => {});
 
     status.style.color = '#2C4A37';
+    opLog('Assigned grocery order', '#'+order.orderNumber+' -> '+(shop.restaurantName||shopId));
     status.textContent = 'Assigned to ' + (shop.restaurantName || shopId) + '.';
     showToast('Order #' + order.orderNumber + ' assigned to ' + (shop.restaurantName || shopId));
     setTimeout(() => { document.getElementById('op-groceries-assign-modal').classList.remove('show'); }, 800);
@@ -19029,7 +19037,7 @@ function opAssignOrderToDriver() {
   }
   status.textContent = 'Assigning...';
   update(ref(db, path), { assignedDriverId: opCurrentDriverId })
-    .then(() => { status.textContent = 'Assigned — this driver will see it once online.'; opPopulateDriverOrderSelect(); })
+    .then(() => { status.textContent = 'Assigned — this driver will see it once online.'; opLog('Assigned driver', path); opPopulateDriverOrderSelect(); })
     .catch(err => { status.textContent = 'Error: ' + err.message; });
 }
 
@@ -19465,7 +19473,7 @@ async function opAcceptOrder(shopId, orderId) {
       if (st === 'pending' || st === null) { await update(orderRef, { status: 'preparing' }); accepted = true; }
     }
     if (!accepted) { showToast('Already accepted / handled by the shop'); return; }
-    await update(orderRef, { acceptedByOperator: true, acceptedAt: Date.now() });
+    await update(orderRef, { acceptedByOperator: true, acceptedAt: Date.now() }); opLog('Accepted order', shopId+' / '+orderId);
     const o = (await get(orderRef)).val() || o0;
     const WORKER = 'https://broad-paper-6445.raise3715.workers.dev';
     const post = body => fetch(WORKER, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
@@ -20630,7 +20638,7 @@ function opDeleteReportDate() {
   const updates = {};
   opReportOrdersCache.forEach(o => { updates[o._id] = null; });
   update(ref(db, 'restaurants/' + opReportShopId + '/orders'), updates).then(() => {
-    delStatus.textContent = 'Deleted ' + opReportOrdersCache.length + ' order(s) for ' + dateVal + '.';
+    delStatus.textContent = 'Deleted ' + opReportOrdersCache.length + ' order(s) for ' + dateVal + '.'; opLog('Deleted shop orders', opReportShopName+', '+dateVal+', '+opReportOrdersCache.length);
     opReportOrdersCache = []; opReportOrdersRaw = [];
     document.getElementById('op-report-orders-list').innerHTML = '<div class="op-empty">No orders on this date.</div>';
     document.getElementById('op-report-summary').innerHTML = '';
@@ -20695,7 +20703,7 @@ function opDeleteAllTransactionsForDate() {
   opDelAllOrdersCache.forEach(o => { updates['restaurants/' + o._shopId + '/orders/' + o._id] = null; });
   opDelAllRidesCache.forEach(r => { updates['rides/' + r._id] = null; });
 
-  update(ref(db), updates).then(() => {
+  update(ref(db), updates).then(() => { opLog('Deleted ALL orders and rides', Object.keys(updates).length+' records');
     delStatus.textContent = 'Deleted ' + total + ' transaction(s) (' + opDelAllOrdersCache.length + ' order(s) + ' + opDelAllRidesCache.length + ' ride(s)) for ' + dateVal + '.';
     opDelAllOrdersCache = [];
     opDelAllRidesCache = [];
@@ -20867,6 +20875,7 @@ async function opCreateShop() {
     } catch (e) { created = false; }
     if (!created) await set(ref(db, 'restaurants/' + username), record);
     opStampShopCache(username);   // runTransaction is not auto-stamped: tell customer apps this shop is new
+    opLog('Added shop', username);
     try { const f = window.fb; f.get(f.ref(f.db, 'shopIds')).then(sn => { if (sn.exists()) return f.update(f.ref(f.db, 'shopIds'), { [username]: true }); }).catch(() => {}); } catch (e) {} // only once the index has been created by the Operator Panel
     // Groceries shops go into the zone their location falls inside (same as approving one).
     let zoneMsg = '';
@@ -24240,6 +24249,69 @@ window.neshPwBox = function (mode) {
   btn.onclick=function(){box.style.display='block';call({});};
   setInterval(function(){if(!document.hidden&&box.style.display==='none')call();},20000);
 })();
+</script>
+<script>
+(function(){
+const U='https://api.neshapp.in/operator/log', K='nesh_oplog_q';
+const post=(p,b)=>fetch(U+p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({token:neshOpToken()},b))});
+let busy=false;
+const get=()=>{try{return JSON.parse(localStorage.getItem(K))||[]}catch(e){return[]}};
+async function flush(){ if(busy||!neshOpToken())return; busy=true;
+  try{let q; while((q=get()).length){const r=await post('',q[0]); if(!r.ok&&r.status!==400)break; localStorage.setItem(K,JSON.stringify(get().slice(1)));}}catch(e){} busy=false; }
+window.opLog=(action,ref)=>{try{localStorage.setItem(K,JSON.stringify(get().concat({action,ref}).slice(-200)));flush();}catch(e){}};
+setInterval(flush,60000);
+const el=(t,css,txt)=>{const e=document.createElement(t);e.style.cssText=css||'';if(txt)e.textContent=txt;return e};
+const box=el('div','position:fixed;inset:0;z-index:100000;background:#fff;color:#111;overflow:auto;padding:48px 16px;display:none');
+const x=el('button','padding:8px 14px','Close'), list=el('div');
+box.append(x,list); document.body.append(box);
+async function load(){ list.textContent='Loading…';
+  try{const j=await (await post('/list',{})).json(); if(!j.ok)throw 0; list.textContent=j.rows.length?'':'No entries';
+    j.rows.forEach(r=>list.append(el('div','padding:10px 0;border-bottom:1px solid #ddd',r.time+' · '+r.name+' · '+r.action+' · '+r.ref)));
+  }catch(e){list.textContent='Could not load'} }
+window.opOpenLog=()=>{box.style.display='block';load()};
+x.onclick=()=>box.style.display='none';
+let last=''; async function check(){ const t=neshOpToken(); if(t===last)return; let ok=false; if(t){try{const r=await post('/list',{}); ok=r.ok; if(r.ok||r.status===403)last=t;}catch(e){return}} else last=t; const c=document.getElementById('op-log-card'); if(c)c.style.display=ok?'':'none'; }
+check(); setInterval(check,15000);
+// shop actions: the server reads the real status and shop name from Firebase
+window.shopLog=(orderId)=>{const shopId=state.restId; setTimeout(()=>fetch(U+'/shop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({shopId,orderId})}).catch(()=>{}),4000);};
+})();
+</script>
+<script>
+/* log operator writes: menu fallback, zones, banners, settings, shops, drivers, buses */
+document.addEventListener('DOMContentLoaded', function () {
+  const fb = window.fb; if (!fb) return;
+  const AREA = { app_config: 'settings', driver_config: 'driver settings', driver_zones: 'driver zone', zone_groups: 'zone group',
+    pravasi: 'pravasi', buses: 'bus', restaurants: 'shop', taxi_drivers: 'driver', driver_shifts: 'driver shift', driver_sos: 'SOS',
+    accountDeletionRequests: 'account request', customers: 'customer' };
+  const recent = new Map();
+  const note = (verb, r, val) => { try {
+    if (!neshOpToken()) return;
+    let paths = [decodeURIComponent(new URL(String(r)).pathname).replace(/^\/|\/$/g, '')];
+    if (!paths[0] && val) paths = Object.keys(val);   // multi-path update at the root
+    paths.slice(0, 20).forEach(p => {
+      const s = p.split('/');
+      if (!AREA[s[0]] || ['orders', 'orderRollup', 'orderIndex', 'fcmToken'].some(x => s.includes(x))) return;   // orders are logged already
+      if (s[1] === 'html') return;
+      let zone = s[0] === 'app_config' && /zone/i.test(s[1] || '') ? 'zone' : /banner|popup/i.test(p) ? 'banner' : AREA[s[0]];
+      const keys = verb === 'Changed' && val && typeof val === 'object' && p ? Object.keys(val) : [];
+      if (keys.some(k => /banner/i.test(k))) zone = 'banner';
+      if (keys.includes('menu') || s.includes('menu')) zone = 'menu';
+      const action = (val === null ? 'Deleted' : verb) + ' ' + zone, ref = p + (keys.length ? ' [' + keys.slice(0, 6).join(', ') + ']' : '');
+      const k = action + '|' + ref, now = Date.now();
+      if (now - (recent.get(k) || 0) < 30000) return;
+      recent.set(k, now); opLog(action, ref);
+    });
+  } catch (e) {} };
+  [['set', 'Saved'], ['update', 'Changed'], ['remove', 'Deleted'], ['push', 'Added']].forEach(([name, verb]) => {
+    const real = fb[name];
+    fb[name] = function (r, val) {
+      const out = real.apply(this, arguments);
+      if (name === 'remove') note(verb, r, null);
+      else if (val !== undefined) Promise.resolve(out).then(() => note(verb, r, val), () => {});
+      return out;
+    };
+  });
+});
 </script>
 </body>
 </html>
