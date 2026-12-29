@@ -56,13 +56,6 @@ jobs:
           if "window.NESH_BUILD_NUMBER = " in h:
               import re
               h = re.sub(r"window\.NESH_BUILD_NUMBER = \d+;", "window.NESH_BUILD_NUMBER = 999999999;", h)
-          if kind == "partner":
-              a = "username === OPERATOR_USERNAME"
-              assert h.count(a) == 3, "admin login code changed: %d matches" % h.count(a)
-              h = h.replace(a, "false")
-              b = "function opEnterPanel() {"
-              assert h.count(b) == 1, "opEnterPanel not found"
-              h = h.replace(b, b + " return;")
           open(p, "w", encoding="utf-8").write(h)
           shutil.copy(p, "www/index.html")
           for other in ("driver", "partner", "bus"):
