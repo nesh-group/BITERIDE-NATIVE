@@ -1560,7 +1560,31 @@ html.session-boot #shop-loader{display:flex}
     </div>
     <div class="menu-list" id="payment-pending-list"></div>
 
-    <div class="px" style="margin-top:24px;">
+        <div class="px" style="margin-top:20px;">
+      <details id="sp-box" style="border:1px solid #d7e0ea;border-radius:14px;padding:12px;">
+        <summary style="font-weight:700;cursor:pointer;">Design your shop page</summary>
+        <div id="sp-form" style="display:grid;gap:10px;margin-top:12px;font-size:13px;">
+          <label>Template<select id="sp-template"><option value="1">Classic</option><option value="2">Cards</option><option value="3">Bold</option></select></label>
+          <label>Colour<input id="sp-color" type="color" value="#F2B705"></label>
+          <label>Font<select id="sp-font"><option>Inter</option><option>Fraunces</option><option>Poppins</option><option>Playfair Display</option><option>Manjari</option></select></label>
+          <label>Banner image link (https://)<input id="sp-banner" type="url" maxlength="500"></label>
+          <label>Tagline<input id="sp-tagline" maxlength="100"></label>
+          <label>Notice<input id="sp-notice" maxlength="200" placeholder="e.g. Closed on Friday"></label>
+          <label>Your own domain (optional)<input id="sp-domain" placeholder="yourshop.com" autocapitalize="none"></label>
+          <div id="sp-domain-state" style="color:#6E8CAE;"></div>
+          <div id="sp-seo" style="display:none;gap:10px;">
+            <label>Google title<input id="sp-seoTitle" maxlength="70"></label>
+            <label>Google description<textarea id="sp-seoDesc" maxlength="170" rows="3"></textarea></label>
+          </div>
+          <button type="button" class="btn-primary" id="sp-save" disabled>Save design</button>
+          <button type="button" class="btn-danger" id="sp-remove">Remove design</button>
+          <div id="sp-msg" role="status"></div>
+        </div>
+      </details>
+      <style>#sp-form label{display:grid;gap:4px;font-weight:600}#sp-form input,#sp-form select,#sp-form textarea{width:100%;box-sizing:border-box;padding:9px;border:1px solid #d7e0ea;border-radius:8px;font:inherit}#sp-form input[type=color]{height:42px;padding:3px}</style>
+    </div>
+
+<div class="px" style="margin-top:24px;">
       <a href="./index.html" onclick="try{localStorage.removeItem('nesh_last_app');localStorage.removeItem('nesh_portal');}catch(e){}" style="display:block;text-align:center;color:var(--muted-2);font-size:13px;margin-bottom:12px;text-decoration:none;">&larr; Switch app</a>
       <button class="btn-danger" id="logout-btn">Logout</button>
     </div>
@@ -24573,6 +24597,52 @@ document.addEventListener('DOMContentLoaded', function () {
     const sh = opAllPartners.find(x => x._id === opCurrentPartnerId);
     return { id: sh && opCurrentPartnerId, bt: sh?.businessType, name: sh?.name || sh?.shopName || '', write: neshOpMenuWrite };
   });
+})();
+</script>
+<script>
+/* Design your shop page (saved on api.neshapp.in) */
+(function () {
+  const $ = k => document.getElementById('sp-' + k);
+  const F = ['template', 'color', 'font', 'banner', 'tagline', 'notice', 'domain', 'seoTitle', 'seoDesc'];
+  const DEF = { template: 1, color: '#F2B705', font: 'Inter' };
+  if (!$('box')) return;
+  let shop = null;
+  const say = t => { $('msg').textContent = t; };
+  const seo = () => { $('seo').style.display = $('domain').value.trim() ? 'grid' : 'none'; };
+  const fill = p => {
+    F.forEach(k => { $(k).value = (p && p[k]) || DEF[k] || ''; });
+    $('domain-state').textContent = p && p.domain ? (p.domainReady ? 'Domain is live.' : 'Domain saved. Setup is pending, contact NESH.') : '';
+    seo();
+  };
+  async function call(id, method, body) {
+    const r = await fetch('https://api.neshapp.in/shop-page/' + encodeURIComponent(id), { method, headers: await window.neshShopHeaders(), body: body && JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.error || 'error ' + r.status);
+    return j;
+  }
+  async function load() {
+    const id = localStorage.getItem('asfood_partner_id');
+    shop = null; $('save').disabled = true; fill(null);
+    if (!id) return say('Please log in again');
+    say('Loading...');
+    try { const j = await call(id, 'GET'); fill(j.page); shop = id; $('save').disabled = false; say(''); }
+    catch (e) { say('Could not load: ' + e.message + '. Close and open again.'); }
+  }
+  async function change(method, body, done) {
+    if (!shop || shop !== localStorage.getItem('asfood_partner_id')) return load();
+    $('save').disabled = true; say('Saving...');
+    try { await call(shop, method, body); if (method === 'DELETE') fill(null); say(done); }
+    catch (e) { say('Not saved: ' + e.message); }
+    $('save').disabled = false;
+  }
+  $('box').addEventListener('toggle', () => { if ($('box').open) load(); });
+  $('domain').addEventListener('input', seo);
+  $('save').onclick = () => change('PUT', Object.fromEntries(F.map(k => [k, $(k).value.trim()])), 'Saved');
+  let armed = 0;
+  $('remove').onclick = () => {
+    if (Date.now() - armed > 4000) { armed = Date.now(); return say('Tap Remove again to confirm'); }
+    armed = 0; change('DELETE', null, 'Design removed');
+  };
 })();
 </script>
 </body>
