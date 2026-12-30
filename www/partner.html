@@ -8496,6 +8496,7 @@ function applyMenuObj(menuObj) {
 }
 // updates = Firebase multi-path update RELATIVE to restaurants/{shopId}/menu ("itemId/price": 50, "newId": {...}, "itemId": null)
 async function neshMenuWrite(shopId, updates) {
+  if (shopId !== state.restId && neshOpToken()) return neshOpMenuWrite(shopId, updates);   // operator panel
   // ORACLE ONLY: the menu is written through the server (which keeps Firebase + Postgres in step). No direct Firebase write, no fallback.
   if (!(shopId === state.restId && window.fbAuth && window.fbAuth.auth.currentUser)) throw new Error('Please log in again to change the menu.');
   const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 15000);
@@ -24312,6 +24313,99 @@ document.addEventListener('DOMContentLoaded', function () {
     };
   });
 });
+</script>
+<script id="nesh-menu-scan">
+(function () {
+  const el = (tag, props, css) => { const e = Object.assign(document.createElement(tag), props || {}); e.style.cssText = css || ''; return e; };
+  const LABEL = '📷 Scan menu photo';
+  // One button for the shop's own screen, one for the operator's per-shop panel
+  function addButton(afterId, cls, target) {
+    const at = document.getElementById(afterId);
+    if (!at) return;
+    const file = el('input', { type: 'file', accept: 'image/*' }, 'display:none');
+    const btn = el('button', { type: 'button', className: cls, textContent: LABEL, onclick: () => file.click() });
+    if (afterId === 'menu-add-item-actions') at.append(btn, file); else at.after(btn, file);
+    file.onchange = () => { const f = file.files[0]; file.value = ''; if (f) scan(f, btn, target()); };
+  }
+  const post = async (path, body) => {
+    const r = await fetch(NESH_API + path, { method: 'POST', headers: await window.neshShopHeaders(), body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(r.status);
+    return r;
+  };
+  async function scan(f, btn, t) {
+    if (!t.id) return showToast('No shop selected');
+    btn.disabled = true; btn.textContent = 'Reading menu…';
+    try {
+      const bmp = await createImageBitmap(f), k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+      const c = el('canvas', { width: bmp.width * k, height: bmp.height * k });
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      const j = await (await post('/menu-scan', { image: c.toDataURL('image/jpeg', 0.9).split(',')[1], mime: 'image/jpeg' })).json();
+      if (!j.items.length) showToast('No items could be read from this photo');
+      else {
+        await review(j.items, t, btn);
+        if (j.cut) alert('This menu is long, so some items may be missing. Upload a separate photo of the remaining part.');
+      }
+    } catch (e) { showToast('Scan failed, please try again (' + e.message + ')'); }
+    btn.disabled = false; btn.textContent = LABEL;
+  }
+  // Adds everything straight away: menu name + menu price, catalog photo when one matched
+  async function review(items, t, btn) {
+    const shop = t.id;
+    const { db, ref, push } = window.fb, updates = {}, copies = new Map();
+    const same = s => String(s).toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean).sort().join(' ');
+    const have = new Set(Object.values(await neshFetchMenu(shop)).map(i => same(i.name)));
+    let noPhoto = 0, noPrice = 0, skipped = 0;
+    const added = [];
+    // Quarter / Half / Full portions exist only for ordinary food shops; other shops get one item per size
+    const bt = t.bt, portionsOk = bt !== 'groceries' && bt !== 'online_shop';
+    if (!portionsOk) items = items.flatMap(it => it.portions?.length ? it.portions.map(([l, v]) => ({ ...it, name: it.name + ' (' + l + ')', price: v, portions: [] })) : [it]);
+    for (const [n, it] of items.entries()) {
+      const name = String(it.name).trim();
+      if (!name || have.has(same(name))) { skipped++; continue; }
+      have.add(same(name));
+      btn.textContent = 'Adding ' + (n + 1) + '/' + items.length;
+      let photo = it.photo || '';
+      // Own copy of the photo, so changing it later cannot delete the other shop's file
+      if (/^https?:/.test(photo)) {
+        if (!copies.has(photo)) {
+          try { copies.set(photo, await uploadPhotoToCloudinary(await (await post('/menu-scan/photo', { u: photo })).blob())); }
+          catch (e) { copies.set(photo, ''); }
+        }
+        photo = copies.get(photo);
+      }
+      if (!photo) noPhoto++;
+      const price = Number(it.price) || 0;
+      if (!price) noPrice++;
+      // no readable price: keep it hidden from customers until the shop sets one
+      const ps = it.portions || [];
+      const data = { name, desc: '', price, unit: 'piece', photo, unavailable: !price || !!it.unclear };
+      if (ps.length >= 2) Object.assign(data, { sizes: ps.map(x => x[0]), sizePrices: Object.fromEntries(ps) });
+      added.push(name + ' : ' + (ps.length >= 2 ? ps.map(x => x[0] + ' ₹' + x[1]).join(', ') : price ? '₹' + price : 'price needed') + (data.unavailable ? ' (off, check price)' : ''));
+      updates[push(ref(db, 'restaurants/' + shop + '/menu')).key] = data;
+    }
+    const keys = Object.keys(updates);
+    if (keys.length) await t.write(shop, updates);
+    const back = el('div', {}, 'position:fixed;inset:0;z-index:99999;background:#fff;color:#0B2545;overflow:auto;padding:24px 16px');
+    back.append(el('h3', { textContent: (t.name ? t.name + ': ' : '') + keys.length + ' items added' }),
+      el('p', { textContent: 'Without photo: ' + noPhoto + ' · Without price (turned off): ' + noPrice + ' · Skipped: ' + skipped }));
+    const ok = el('button', { type: 'button', textContent: 'OK', onclick: () => back.remove() }, 'display:block;width:100%;padding:14px;background:#0B2545;color:#fff;border:0;border-radius:10px');
+    const undo = el('button', { type: 'button', textContent: 'Undo: remove all items just added' }, 'display:block;width:100%;padding:12px;margin-top:8px;background:none;border:0;color:#b00020');
+    undo.onclick = async () => {
+      undo.disabled = true;
+      try { await t.write(shop, Object.fromEntries(keys.map(k => [k, null]))); back.remove(); showToast('Items removed'); }
+      catch (e) { undo.disabled = false; showToast(e.message); }
+    };
+    back.append(ok);
+    back.append(el('div', { textContent: added.join('\n') }, 'white-space:pre-line;line-height:2;margin-top:12px'));
+    if (keys.length) back.append(undo);
+    document.body.append(back);
+  }
+  addButton('menu-add-item-actions', 'bulk-import-btn', () => ({ id: state.restId, bt: state.restaurant?.businessType, name: '', write: neshMenuWrite }));
+  addButton('op-pm-bulk-import-btn', 'op-btn op-btn-push', () => {
+    const sh = opAllPartners.find(x => x._id === opCurrentPartnerId);
+    return { id: sh && opCurrentPartnerId, bt: sh?.businessType, name: sh?.name || sh?.shopName || '', write: neshOpMenuWrite };
+  });
+})();
 </script>
 </body>
 </html>
