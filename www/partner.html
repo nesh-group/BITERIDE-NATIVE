@@ -1465,14 +1465,17 @@ html.session-boot #shop-loader{display:flex}
         <button class="rest-id-copy-btn" id="rest-id-copy-btn" type="button">Copy</button>
       </div>
 
-      <div class="rest-id-box" id="shop-link-box" style="margin-bottom:8px;">
-        <div style="min-width:0;">
-          <p class="rest-id-label">Your shop link — share it, customers land straight on your menu</p>
-          <p class="rest-id-value" id="shop-link-value" style="font-family:'Inter',sans-serif; font-weight:600; font-size:12px;">—</p>
+      <div class="px" id="shop-link-card" style="margin-top:14px;margin-bottom:4px;">
+        <div style="background:#0B2545;color:#fff;border-radius:16px;padding:16px;">
+          <p style="margin:0;font-weight:800;font-size:16px;">🔗 Your shop link</p>
+          <p style="margin:4px 0 10px;font-size:12px;opacity:.75;">Send it to customers. It opens your menu directly.</p>
+          <p id="shop-link-value" style="margin:0 0 12px;background:rgba(255,255,255,.12);border-radius:10px;padding:10px;font:600 13px 'Inter',sans-serif;word-break:break-all;">—</p>
+          <div style="display:flex;gap:10px;">
+            <button type="button" id="shop-link-copy-btn" style="flex:1;padding:12px;border-radius:10px;border:1.5px solid #fff;background:none;color:#fff;font-weight:700;">📋 Copy</button>
+            <button type="button" id="shop-link-share-btn" style="flex:1;padding:12px;border-radius:10px;border:0;background:#F2B705;color:#0B2545;font-weight:800;">📤 Share</button>
+          </div>
         </div>
-        <button class="rest-id-copy-btn" id="shop-link-copy-btn" type="button">Copy</button>
       </div>
-      <button type="button" id="shop-link-share-btn" style="display:none; width:100%; margin:0 0 18px; padding:10px; border-radius:8px; border:1.5px solid var(--marigold); background:none; color:var(--marigold); font-weight:700; font-size:12px; font-family:'Inter',sans-serif; cursor:pointer;">Share link</button>
     </div>
 
     <div class="px" style="margin-top:4px;">
@@ -1584,7 +1587,7 @@ html.session-boot #shop-loader{display:flex}
 (function(){
   var sc=document.getElementById('screen-account'), $=function(id){return document.getElementById(id)};
   var cats=[
-   ['shop','🏪','Shop profile','Photos, phone number, shop link',['#rest-photo-upload-wrap','^#banner-photo-upload-wrap','#banner-photo-upload-wrap','^#banner-photo-remove-btn','^#shop-phone-card','^#rest-id-box']],
+   ['shop','🏪','Shop profile','Photos, phone number',['#rest-photo-upload-wrap','^#banner-photo-upload-wrap','#banner-photo-upload-wrap','^#banner-photo-remove-btn','^#shop-phone-card','^#rest-id-box']],
    ['orders','🕒','Orders and timing','Open or closed, hours, minimum order',['^#shop-avail-card','^#shop-hours-card','^#shop-minorder-card','^#shop-eta-card']],
    ['delivery','🛵','Location','Shop address and map location',['^#account-address','^#zone-nav-card','^#delivery-charges-nav-card']],
    ['offers','🎁','Offers','Shop discount',['^#shop-discount-nav-card']],
@@ -1604,6 +1607,7 @@ html.session-boot #shop-loader{display:flex}
   sc.insertBefore(title,sc.children[1]);
   var info=$('account-rest-name').parentNode; sc.insertBefore(info,home); info.classList.add('acc-home');
   logout.classList.add('acc-home');
+  var link=$('shop-link-card'); link.classList.add('acc-home'); sc.insertBefore(link,home);
   cats.forEach(function(c,n){
     var b=document.createElement('button'); b.type='button'; b.className='acc-row';
     b.innerHTML='<i>'+c[1]+'</i><span><b>'+c[2]+'</b><small>'+c[3]+'</small></span><em id="acc-n-'+c[0]+'"></em>›';
@@ -7580,13 +7584,12 @@ const CUSTOMER_APP_BASE_URL = "https://nesh-group.github.io/NESH-APP/";
 // name) then redirects the human visitor into the actual customer app.
 const SHOP_LINK_PREVIEW_BASE_URL = "https://shop-preview.raise3715.workers.dev";
 function buildShopLink(id) {
-  return SHOP_LINK_PREVIEW_BASE_URL + "?id=" + encodeURIComponent(id);
+  return "https://neshapp.in/" + encodeURIComponent(id);
 }
 function renderShopLink(id) {
   const el = document.getElementById('shop-link-value');
   if (!el) return;
   el.textContent = id ? buildShopLink(id) : "—";
-  document.getElementById('shop-link-share-btn').style.display = (id && navigator.share) ? "block" : "none";
 }
 document.getElementById('shop-link-copy-btn').addEventListener('click', () => {
   const id = state.restId || "";
@@ -7595,7 +7598,7 @@ document.getElementById('shop-link-copy-btn').addEventListener('click', () => {
   const btn = document.getElementById('shop-link-copy-btn');
   navigator.clipboard.writeText(link).then(() => {
     btn.textContent = "Copied!";
-    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+    setTimeout(() => { btn.textContent = "📋 Copy"; }, 1500);
   }).catch(() => {
     alert("Shop link: " + link);
   });
@@ -7604,11 +7607,12 @@ document.getElementById('shop-link-share-btn').addEventListener('click', () => {
   const id = state.restId || "";
   if (!id) return;
   const link = buildShopLink(id);
-  navigator.share({
-    title: state.restaurant?.restaurantName || "Order from us",
-    text: "Order from " + (state.restaurant?.restaurantName || "us") + " here:",
-    url: link,
-  }).catch(() => {});
+  const text = "Order from " + (state.restaurant?.restaurantName || "us") + " here:";
+  if (navigator.share) {
+    navigator.share({ title: state.restaurant?.restaurantName || "Order from us", text, url: link }).catch(() => {});
+  } else {
+    window.open("https://wa.me/?text=" + encodeURIComponent(text + " " + link), "_blank");
+  }
 });
 
 // ---------- R2 PHOTO UPLOAD HELPER ----------
