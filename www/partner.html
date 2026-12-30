@@ -278,6 +278,13 @@ window.neshSaveXlsx = function (wb, filename) {
   .stk-actions{ padding:4px 24px 0; display:flex; gap:10px; }
   .stk-actions .add-item-btn{ flex:1.4; justify-content:center; padding:14px 16px; font-size:15px; border-radius:14px; box-shadow:0 4px 14px rgba(47,128,237,.35); }
   .stk-actions .bulk-import-btn{ flex:1; justify-content:center; padding:14px 10px; font-size:13px; border-radius:14px; }
+  .stk-top{ display:flex; gap:10px; padding:10px 24px 6px; }
+  .stk-top > button{ flex:1; justify-content:center; padding:12px; font-size:14px; border-radius:14px; }
+  #easy-tools-btn{ background:var(--field-bg); border:1px solid var(--field-border); color:var(--cloud); font-weight:700; cursor:pointer; }
+  #easy-tools-panel{ padding:6px 0 10px; }
+  #easy-tools-panel .stk-actions{ flex-direction:column; }
+  #easy-tools-panel .bulk-import-btn{ width:100%; }
+  #menu-scan-slot button{ padding:16px; font-size:16px; font-weight:700; background:var(--marigold); color:#0B2545; border-color:var(--marigold); }
   .stk-label{ padding:18px 24px 8px; margin:0; color:var(--muted-2); font-family:'IBM Plex Mono',monospace; font-size:11px; letter-spacing:1.5px; text-transform:uppercase; }
   .tool-grid{ display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:0 24px; }
   .tool-grid > div{ min-width:0; }
@@ -1185,34 +1192,29 @@ html.session-boot #shop-loader{display:flex}
 
   <!-- STOCK ITEM -->
   <section class="screen screen-with-tabs" id="screen-stock">
-    <div class="px" style="padding-top:32px;">
+    <div class="px" style="padding-top:16px; display:flex; align-items:center; gap:10px;">
       <button class="btn-back" onclick="showScreen('home')">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2F80ED" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
+      <h1 class="title" style="margin:0; font-size:22px;">Stock items</h1>
     </div>
-    <div class="header">
-      <p class="eyebrow">STOCK</p>
-      <h1 class="title">Stock items</h1>
-    </div>
-    <div class="section-row" style="padding-bottom:10px;">
-      <h2 class="section-title">Your items</h2>
-    </div>
-    <div class="stk-actions" id="menu-add-item-actions">
-      <button class="add-item-btn" onclick="openItemForm()">
+    <div class="stk-top">
+      <button class="add-item-btn" id="stk-add-btn" onclick="openItemForm()">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0B2545" stroke-width="3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         Add item
       </button>
+      <button type="button" id="easy-tools-btn" aria-expanded="false" aria-controls="easy-tools-panel">🧰 Easy Tools <span id="easy-tools-arrow">▾</span></button>
+    </div>
+    <div id="easy-tools-panel" hidden>
+    <div class="stk-actions" id="menu-add-item-actions">
+      <div id="menu-scan-slot"></div>
       <button class="bulk-import-btn" id="bulk-import-btn" type="button">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--marigold)" stroke-width="2.5"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>
         Excel import
       </button>
     </div>
-    <input type="file" id="bulk-import-input" accept=".xlsx,.xls,.csv" style="display:none;" />
     <p class="hint-text" id="bulk-import-columns-hint" style="padding:6px 24px 0; margin:0; font-size:11px; color:#6E8CAE; font-family:'Inter',sans-serif;">
       Excel columns: <b>Name</b>, <b>Discription</b> (or Description), <b>Price</b>, <b>Unit</b> (optional — Piece/Gram/Kg, defaults to Piece), <b>Photo</b> (optional — image link)
-    </p>
-    <p id="menu-groceries-item-note" style="display:none; padding:6px 24px 0; margin:0; font-size:12px; color:#6E8CAE; font-family:'Inter',sans-serif;">
-      🛒 Items here are added by NESH Store — set your own price for each one below, then mark it available.
     </p>
     <p class="stk-label">⚡ Quick tools</p>
     <div class="tool-grid">
@@ -1226,6 +1228,11 @@ html.session-boot #shop-loader{display:flex}
       <div style="display:none;" id="suggest-items-wrap"><button class="tool-btn" id="suggest-items-btn" type="button" onclick="openSuggestEditor()"><span class="t-ic">🥤</span><span class="t-tt">Add-ons</span><span class="t-sb" id="suggest-items-sub">Suggest up to 8 to customers</span></button></div>
     </div>
     <p class="hint-text" style="padding:10px 24px 0;">⏰ <b style="color:#F59E0B;">Last Call:</b> open an item (tap it) and fill the orange <b>Last Call</b> box to sell leftovers fast with a countdown.</p>
+    </div>
+    <input type="file" id="bulk-import-input" accept=".xlsx,.xls,.csv" style="display:none;" />
+    <p id="menu-groceries-item-note" style="display:none; padding:6px 24px 0; margin:0; font-size:12px; color:#6E8CAE; font-family:'Inter',sans-serif;">
+      🛒 Items here are added by NESH Store — set your own price for each one below, then mark it available.
+    </p>
     <input type="file" id="bulk-photo-input" accept="image/*" multiple style="display:none;" />
     <p id="bulk-photo-status" style="padding:4px 24px 0; font-size:12px; color:var(--marigold); font-family:'Inter',sans-serif; display:none;"></p>
     <p id="bulk-import-status" style="padding:4px 24px 0; font-size:12px; color:var(--marigold); font-family:'Inter',sans-serif; display:none;"></p>
@@ -6491,6 +6498,9 @@ function logInRestaurant(id, data) {
   // operator (or the shop itself) has added.
   const addItemActions = document.getElementById('menu-add-item-actions');
   if (addItemActions) addItemActions.style.display = canAddOwnStock ? "flex" : "none";
+  document.getElementById('stk-add-btn').style.display = canAddOwnStock ? "" : "none";
+  const colsHint = document.getElementById('bulk-import-columns-hint');
+  if (colsHint) colsHint.style.display = canAddOwnStock ? "" : "none";
   const bulkPhotoBtn = document.getElementById('bulk-photo-btn');
   if (bulkPhotoBtn) bulkPhotoBtn.style.display = canAddOwnStock ? "block" : "none";
   if (bulkUnitBtnWrap && groceriesShop && !canAddOwnStock) bulkUnitBtnWrap.style.display = "none";
@@ -8067,6 +8077,7 @@ async function doRegister() {
     try {
       const r = await fetch(NESH_API + '/shopreset/register/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: username, password, email }) });
       if (!(await r.json()).ok) throw new Error('attach');
+      record.recoveryEmailSet = true; window.fb.update(ref(db, 'restaurants/' + username), { recoveryEmailSet: true }).catch(() => {});
     } catch (e) { alert('Account created, but the recovery email was not saved. Add it later from "Forgot password".'); }
     logInRestaurant(username, record);
   } catch (e) {
@@ -10234,6 +10245,7 @@ function listenOrdersBadge() {
       if (state.selectedOrderId && child.key === state.selectedOrderId) openOrder = { _id: child.key, ...o };
     });
     pendingList.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    window.neshPending = pendingList.length; window.neshPendingFor = state.restId;
     inProgressList.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)); // latest first
 
     const badge = document.getElementById('pending-badge');
@@ -24314,6 +24326,158 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 });
 </script>
+<script id="nesh-recovery">
+(function () {
+  let box = null, boxFor = null, manual = false, escape = false, shownFor = null, hiddenAt = 0;
+  const shop = () => (typeof state !== 'undefined' && state.restId && state.restaurant) ? state.restaurant : null;
+  const key = k => 'nesh_rec_' + k + '_' + state.restId;
+  const read = k => { try { return localStorage.getItem(key(k)); } catch (e) { return null; } };
+  const write = (k, v) => { try { localStorage.setItem(key(k), v); } catch (e) {} };
+  const hasEmail = r => !!r.recoveryEmailSet || read('email') === '1';
+  const hasPhone = r => !!r.phone;
+  const isOperator = () => localStorage.getItem('asfood_is_operator') === '1';
+  // a new order always comes first
+  const orderWaiting = () => window.neshPendingFor !== state.restId || window.neshPending > 0 ||
+    document.getElementById('order-popup-overlay').classList.contains('show');
+  const TEXT = { wrong_password: 'That password is incorrect.', wrong_code: 'That code is incorrect.', expired: 'The code has expired. Please send a new one.',
+    wait: 'Please wait a minute and try again.', too_many: 'Too many attempts. Please try again later.', bad_email: 'Please enter a valid Gmail address.' };
+
+  // asks the server (emails are stored there); null = could not find out
+  async function checkEmail() {
+    const r = shop(), id = state.restId;
+    if (!r || hasEmail(r)) return true;
+    try {
+      const res = await fetch('https://api.neshapp.in/shopreset/email/status', { method: 'POST', headers: await window.neshShopHeaders(), body: JSON.stringify({ id }) });
+      const j = await res.json();
+      if (!j.ok || state.restId !== id) return null;
+      if (j.hasEmail) { write('email', '1'); return true; }
+      return false;
+    } catch (e) { return null; }
+  }
+
+  function close() { if (box) box.remove(); box = null; }
+
+  function open(byUser) {
+    const r = shop(); if (!r) return;
+    close();
+    manual = byUser; boxFor = state.restId; escape = false;
+    const needPhone = !hasPhone(r), needEmail = !hasEmail(r);
+    if (!needPhone && !needEmail) { if (byUser) showToast('Recovery details already added'); return; }
+    let count = Number(read('count') || 0);
+    if (!byUser) write('count', String(++count));
+    const must = !byUser && count >= 3;
+    const inp = (k, type, ph) => '<input data-k="' + k + '" type="' + type + '" placeholder="' + ph + '" autocomplete="off" autocapitalize="none" style="width:100%;box-sizing:border-box;padding:12px;margin:0 0 8px;border:1px solid #ccc;border-radius:10px;font-size:16px;color:#222;background:#fff">';
+    const yellow = 'width:100%;padding:12px;border:0;border-radius:10px;background:#F2B705;color:#2B2410;font-weight:800;font-size:16px;margin-bottom:6px';
+    const plain = 'width:100%;padding:10px;border:0;background:none;color:#2F80ED;font-size:14px';
+    box = document.createElement('div');
+    // z-index below the new-order popup (9000)
+    box.style.cssText = 'position:fixed;inset:0;z-index:8000;background:rgba(0,0,0,.6);display:flex;overflow:auto;padding:20px;font-family:Inter,system-ui,sans-serif';
+    box.innerHTML = '<div style="margin:auto;width:100%;max-width:360px;box-sizing:border-box;background:#fff;color:#222;border-radius:18px;padding:20px">'
+      + '<div style="font-size:36px;text-align:center;margin-bottom:6px">🔐</div><h3 style="margin:0 0 6px;font-size:20px;text-align:center">Secure your account</h3>'
+      + '<p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#555;text-align:center">Add your recovery details so you can get back into your account if you forget your password.</p>'
+      + (needPhone ? '<div data-phone style="margin-bottom:10px"><p style="margin:0 0 6px;font-size:13px;font-weight:700">Mobile number</p>' + inp('phone', 'tel', '10-digit mobile number') + '<button type="button" data-savephone style="' + yellow + '">Save mobile number</button></div>' : '')
+      + (needEmail ? '<div data-email><p style="margin:0 0 6px;font-size:13px;font-weight:700">Gmail address</p>' + inp('email', 'email', 'you@gmail.com') + inp('password', 'password', 'Your current password')
+        + '<div data-step2 style="display:none">' + inp('otp', 'tel', '6-digit code from your email') + '</div>'
+        + '<button type="button" data-send style="' + yellow + '">Send verification code</button></div>' : '')
+      + '<p data-msg style="margin:4px 0;font-size:14px;color:#b00"></p>'
+      + '<button type="button" data-settings style="' + plain + '">⚙️ Do this later in Settings</button>'
+      + '<button type="button" data-x style="' + plain + ';color:#666">Not now</button></div>';
+    document.body.appendChild(box);
+    const q = s => box.querySelector(s), val = k => q('[data-k="' + k + '"]').value;
+    const msg = t => { q('[data-msg]').textContent = t; };
+    const allowClose = on => { q('[data-x]').style.display = on ? '' : 'none'; };
+    allowClose(!must);
+    q('[data-settings]').style.display = (must || byUser) ? 'none' : '';
+    q('[data-x]').onclick = close;
+    q('[data-settings]').onclick = () => { close(); openAccountScreen(); };
+    const finishIfDone = () => { const now = shop(); if (now && hasPhone(now) && hasEmail(now)) { close(); showToast('Recovery details saved'); } };
+
+    if (needPhone) q('[data-savephone]').onclick = async e => {
+      const phone = cleanShopPhone(val('phone'));
+      if (!isValidShopPhone(phone)) return msg('Please enter a valid 10-digit mobile number.');
+      e.target.disabled = true;
+      try {
+        const { db, ref, update } = window.fb;
+        await update(ref(db, 'restaurants/' + state.restId), { phone });
+        state.restaurant = { ...state.restaurant, phone };
+        renderShopPhone(); q('[data-phone]').remove(); msg(''); finishIfDone();
+      } catch (err) { e.target.disabled = false; escape = true; allowClose(true); msg('Could not save. Please check your internet connection.'); }
+    };
+
+    let sent = false;
+    if (needEmail) q('[data-send]').onclick = async e => {
+      const btn = e.target, id = state.restId;
+      const body = { id, email: val('email').trim(), password: val('password') };
+      if (sent) body.otp = val('otp').trim();
+      if (!body.email || !body.password) return msg('Please enter your Gmail address and current password.');
+      btn.disabled = true; msg('Please wait…');
+      try {
+        const res = await fetch('https://api.neshapp.in/shopreset/email/' + (sent ? 'verify' : 'send'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const j = await res.json();
+        if (!j.ok) {
+          // never trap a shop that cannot complete this right now
+          if (j.error === 'wrong_password' || j.error === 'too_many') allowClose(true);
+          if (j.error === 'expired') { sent = false; btn.textContent = 'Send verification code'; }
+          msg(TEXT[j.error] || 'Something went wrong. Try again.');
+        } else if (!sent) {
+          sent = true; q('[data-step2]').style.display = 'block'; btn.textContent = 'Verify email'; msg('We sent a 6-digit code to your email.');
+        } else {
+          write('email', '1');
+          state.restaurant = { ...state.restaurant, recoveryEmailSet: true };
+          try { const f = window.fb; f.update(f.ref(f.db, 'restaurants/' + id), { recoveryEmailSet: true }).catch(() => {}); } catch (err) {}
+          q('[data-email]').remove(); msg(''); finishIfDone();
+        }
+      } catch (err) { allowClose(true); msg('Cannot reach the server. Please try again.'); }
+      btn.disabled = false;
+    };
+  }
+  window.neshRecovery = async () => { await checkEmail(); open(true); };
+
+  // Settings entry on the Account screen
+  const row = document.querySelector('#screen-account .acc-row');
+  if (row) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'acc-row'; b.onclick = window.neshRecovery;
+    b.innerHTML = '<i>🔐</i><span><b>Account recovery</b><small>Gmail and mobile number</small></span><em></em>›';
+    row.parentNode.appendChild(b);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (hiddenAt && Date.now() - hiddenAt > 30 * 60 * 1000) shownFor = null;
+  });
+
+  let retryAt = 0;
+  setInterval(async () => {
+    const r = shop();
+    if (box && (!r || boxFor !== state.restId)) close();
+    if (!r) { shownFor = null; return; }
+    if (box) { box.style.display = orderWaiting() ? 'none' : 'flex'; return; }
+    if (shownFor === state.restId || isOperator() || r.shopUnavailable || orderWaiting()) return;
+    if (r.approvalStatus === 'pending' || r.approvalStatus === 'rejected') return;
+    if (hasPhone(r) && hasEmail(r)) return;
+    if (Date.now() < retryAt) return;
+    const id = shownFor = state.restId;
+    const known = await checkEmail();
+    // unknown, or an order arrived meanwhile: try again later without counting
+    if (known === null || orderWaiting() || state.restId !== id) { shownFor = null; retryAt = Date.now() + 60000; return; }
+    if (!(hasPhone(shop()) && known)) open(false);
+  }, 1000);
+})();
+</script>
+<script id="nesh-easy-tools">
+(function () {
+  const btn = document.getElementById('easy-tools-btn'), panel = document.getElementById('easy-tools-panel');
+  const set = open => {
+    panel.hidden = !open;
+    btn.setAttribute('aria-expanded', open);
+    document.getElementById('easy-tools-arrow').textContent = open ? '▴' : '▾';
+  };
+  btn.addEventListener('click', () => set(panel.hidden));
+  // close after picking a tool; menu scan stays open to show its progress
+  panel.addEventListener('click', e => { const b = e.target.closest('button'); if (b && !b.closest('#menu-scan-slot')) set(false); });
+})();
+</script>
 <script id="nesh-menu-scan">
 (function () {
   const el = (tag, props, css) => { const e = Object.assign(document.createElement(tag), props || {}); e.style.cssText = css || ''; return e; };
@@ -24324,7 +24488,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!at) return;
     const file = el('input', { type: 'file', accept: 'image/*' }, 'display:none');
     const btn = el('button', { type: 'button', className: cls, textContent: LABEL, onclick: () => file.click() });
-    if (afterId === 'menu-add-item-actions') at.append(btn, file); else at.after(btn, file);
+    if (afterId === 'menu-add-item-actions') document.getElementById('menu-scan-slot').append(btn, file); else at.after(btn, file);
     file.onchange = () => { const f = file.files[0]; file.value = ''; if (f) scan(f, btn, target()); };
   }
   const post = async (path, body) => {
