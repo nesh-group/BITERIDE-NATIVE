@@ -1599,6 +1599,8 @@ html.session-boot #shop-loader{display:flex}
 #screen-account.acc-sub>.header,#screen-account.acc-sub>.acc-home{display:none}
 #screen-account .acc-title{padding:4px 24px 0;font-size:24px;margin:0}
 #screen-account .acc-row{display:flex;align-items:center;gap:14px;width:100%;padding:15px 16px;margin-bottom:10px;border:1px solid rgba(127,160,200,.3);border-radius:14px;background:rgba(47,128,237,.09);color:#fff;text-align:left;font:inherit;cursor:pointer}
+#screen-account #acc-premium-row{border-color:#F2B705;background:linear-gradient(120deg,rgba(242,183,5,.28),rgba(242,183,5,.08))}
+#screen-account #acc-premium-row b{color:#FFD45C}
 #screen-account .acc-row i{font-style:normal;font-size:24px}
 #screen-account .acc-row span{flex:1}
 #screen-account .acc-row b{display:block;font-size:15.5px}
@@ -1612,6 +1614,7 @@ html.session-boot #shop-loader{display:flex}
   var sc=document.getElementById('screen-account'), $=function(id){return document.getElementById(id)};
   var cats=[
    ['shop','🏪','Shop profile','Photos, phone number',['#rest-photo-upload-wrap','^#banner-photo-upload-wrap','#banner-photo-upload-wrap','^#banner-photo-remove-btn','^#shop-phone-card','^#rest-id-box']],
+   ['premium','👑','Premium','Shop page design, your own domain',['^#sp-box']],
    ['orders','🕒','Orders and timing','Open or closed, hours, minimum order',['^#shop-avail-card','^#shop-hours-card','^#shop-minorder-card','^#shop-eta-card']],
    ['delivery','🛵','Location','Shop address and map location',['^#account-address','^#zone-nav-card','^#delivery-charges-nav-card']],
    ['offers','🎁','Offers','Shop discount',['^#shop-discount-nav-card']],
@@ -1635,7 +1638,8 @@ html.session-boot #shop-loader{display:flex}
   cats.forEach(function(c,n){
     var b=document.createElement('button'); b.type='button'; b.className='acc-row';
     b.innerHTML='<i>'+c[1]+'</i><span><b>'+c[2]+'</b><small>'+c[3]+'</small></span><em id="acc-n-'+c[0]+'"></em>›';
-    b.onclick=function(){accOpen(c[0])}; home.appendChild(b);
+    b.onclick=function(){accOpen(c[0]); if(c[0]==='premium') $('sp-box').open=true;}; home.appendChild(b);
+    if(c[0]==='premium') b.id='acc-premium-row';
     var p=document.createElement('div'); p.className='acc-page'; p.dataset.cat=c[0];
     found[n].forEach(function(el){if(el)p.appendChild(el)});
     sc.insertBefore(p,logout);
