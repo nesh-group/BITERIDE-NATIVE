@@ -5426,7 +5426,7 @@ async function doRegisterDriver() {
 
     if (regEditMode) {
       const updates = {
-        name, phone, vehicleNumber, password,
+        name, phone, vehicleNumber,
         vehicleType: selectedRegType,
         services,
         approvalStatus: 'pending',
@@ -6358,9 +6358,13 @@ function shopPayAmount(o) {
 // Cash order: collect the total, pay the shop, the rest stays with the rider. UPI order: already paid online, no cash either way.
 function moneyRowsHtml(o, total, shop) {
   const row = (label, val) => '<div class="order-popup-row" style="font-weight:800;"><span>' + label + '</span><span>' + val + '</span></div>';
+  if (o.paymentMethod === 'Online') {
+    return row('Collect from customer', o.paymentVerified ? '₹0 (paid online ₹' + escapeHtml(total || 0) + ')' : 'Payment not confirmed') + row('Give to shop', '₹0') + row('Your delivery charge', '₹' + deliveryPayout(o)) +
+      '<p style="margin:4px 0 0; font-size:12px; color:var(--muted);">The money went to the shop\'s own account.</p>';
+  }
   if (/upi/i.test(o.paymentMethod || '')) {
     return row('Collect from customer', '₹0 (UPI order ₹' + escapeHtml(total || 0) + ')') + row('Give to shop', '₹0') + row('Your delivery charge (from NESH)', '₹' + deliveryPayout(o)) +
-      '<p style="margin:4px 0 0; font-size:12px; color:var(--muted);">Confirm with the shop that the UPI payment arrived.</p>';
+      '<p style="margin:4px 0 0; font-size:12px; color:var(--muted);">' + (/nesh/i.test(o.paymentMethod) ? (o.paymentVerified ? 'Paid to NESH.' : 'Payment not confirmed. Check with NESH.') : 'Confirm with the shop that the UPI payment arrived.') + '</p>';
   }
   return row('Collect from customer', '₹' + escapeHtml(total || 0)) +
     row('Give to shop', shop != null ? '₹' + shop : '…') +

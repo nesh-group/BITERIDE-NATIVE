@@ -1563,15 +1563,32 @@ html.session-boot #shop-loader{display:flex}
         <div class="px" style="margin-top:20px;">
       <details id="sp-box" style="border:1px solid #d7e0ea;border-radius:14px;padding:12px;">
         <summary style="font-weight:700;cursor:pointer;">Design your shop page</summary>
-        <div id="sp-form" style="display:grid;gap:10px;margin-top:12px;font-size:13px;">
+        <div id="sp-form" data-m="" style="display:grid;gap:10px;margin-top:12px;font-size:13px;">
+          <button type="button" class="sp-tab" data-m="design">🎨 Custom design<small>Colours, banner and tagline</small></button>
+          <button type="button" class="sp-tab" data-m="domain">🌐 Add your domain<small>Use your own website name, e.g. koyas.com</small></button>
           <label>Template<select id="sp-template"><option value="1">Classic</option><option value="2">Cards</option><option value="3">Bold</option></select></label>
           <label>Colour<input id="sp-color" type="color" value="#F2B705"></label>
           <label>Font<select id="sp-font"><option>Inter</option><option>Fraunces</option><option>Poppins</option><option>Playfair Display</option><option>Manjari</option></select></label>
           <label>Banner image link (https://)<input id="sp-banner" type="url" maxlength="500"></label>
           <label>Tagline<input id="sp-tagline" maxlength="100"></label>
           <label>Notice<input id="sp-notice" maxlength="200" placeholder="e.g. Closed on Friday"></label>
-          <label>Your own domain (optional)<input id="sp-domain" placeholder="yourshop.com" autocapitalize="none"></label>
-          <div id="sp-domain-state" style="color:#6E8CAE;"></div>
+          <label>1. Type your domain name<input id="sp-domain" placeholder="yourshop.com" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="url"></label>
+          <div id="sp-part" style="margin-top:-4px;line-height:1.5;">Already using your domain for another website? Type <b>shop.yourshop.com</b>. Only that part opens your NESH shop, and the rest stays yours.</div>
+          <div id="sp-domain-state" role="status"></div>
+          <div id="sp-help">
+            <b>2. Add this record where you bought the domain</b>
+            <p>Open GoDaddy or Hostinger, go to <b>DNS</b>, tap <b>Add record</b> and copy these:</p>
+            <dl class="sp-dns">
+              <div><dt>Type</dt><dd>A</dd></div>
+              <div><dt>Name</dt><dd id="sp-rec-name">@</dd><button type="button" data-copy="@" id="sp-rec-copy">Copy</button></div>
+              <div><dt>Value</dt><dd>130.210.69.34</dd><button type="button" data-copy="130.210.69.34">Copy</button></div>
+            </dl>
+            <p>If there is already an <b>A</b> record with this name, edit it instead of adding a new one. Do not change other records.</p>
+            <button type="button" class="sp-check" id="sp-check">Check my DNS</button>
+            <p id="sp-check-msg" role="status"></p>
+            <p><b>3. Tap Save domain.</b> Then contact NESH and we will switch it on.</p>
+          </div>
+          <button type="button" class="btn-danger" id="sp-domain-remove" style="display:none;">Remove domain</button>
           <div id="sp-seo" style="display:none;gap:10px;">
             <label>Google title<input id="sp-seoTitle" maxlength="70"></label>
             <label>Google description<textarea id="sp-seoDesc" maxlength="170" rows="3"></textarea></label>
@@ -1581,7 +1598,126 @@ html.session-boot #shop-loader{display:flex}
           <div id="sp-msg" role="status"></div>
         </div>
       </details>
-      <style>#sp-form label{display:grid;gap:4px;font-weight:600}#sp-form input,#sp-form select,#sp-form textarea{width:100%;box-sizing:border-box;padding:9px;border:1px solid #d7e0ea;border-radius:8px;font:inherit}#sp-form input[type=color]{height:42px;padding:3px}</style>
+      <div class="reason-modal-overlay" id="sp-domain-confirm">
+        <div class="reason-modal-card" role="dialog" aria-modal="true" aria-labelledby="sp-dc-title">
+          <p class="reason-modal-title" id="sp-dc-title">Remove domain?</p>
+          <p class="reason-modal-sub"><b id="sp-dc-name"></b> will stop opening your shop page. Your NESH link and design stay as they are.</p>
+          <div class="reason-modal-btns">
+            <button type="button" class="btn-primary" id="sp-dc-no">Cancel</button>
+            <button type="button" class="btn-danger" id="sp-dc-yes">Yes, remove</button>
+          </div>
+        </div>
+      </div>
+      <style>#sp-box{color:#fff}
+#sp-box>summary{display:none}
+#sp-form .sp-tab{text-align:left;padding:14px;border-radius:12px;border:1px solid #6E8CAE;background:transparent;color:#fff;font:inherit;font-weight:700;font-size:15px}
+#sp-form .sp-tab small{display:block;font-weight:400;font-size:12px;opacity:.8}
+#sp-form .sp-tab.on{border-color:#F2B705;background:rgba(242,183,5,.18)}
+#sp-help{line-height:1.6}
+.sp-dns{margin:10px 0 0;border:1px solid #6E8CAE;border-radius:10px}
+.sp-dns>div{display:flex;align-items:center;gap:10px;padding:8px 12px;min-height:36px}
+.sp-dns>div+div{border-top:1px solid #6E8CAE}
+.sp-dns dt{width:48px;opacity:.75}.sp-dns dd{flex:1;margin:0;font-weight:700;user-select:all}
+.sp-dns button,#sp-form .sp-check{border:1px solid #F2B705;background:transparent;color:#fff;border-radius:8px;padding:7px 12px;font:inherit}
+#sp-form .sp-check{width:100%;margin-top:10px;padding:11px;font-weight:700}
+#sp-domain-state:not(:empty){border:1px solid #F2B705;border-radius:10px;padding:10px 12px;font-weight:700;overflow-wrap:anywhere}
+#sp-domain-state.live{border-color:#4ade80}#sp-help p{margin:8px 0 0;color:#fff}
+#sp-form[data-m=""]>:not(.sp-tab):not(#sp-msg),
+#sp-form[data-m="design"]>label:has(#sp-domain),#sp-form[data-m="design"]>#sp-domain-state,#sp-form[data-m="design"]>#sp-seo,#sp-form[data-m="design"]>#sp-help,#sp-form[data-m="design"]>#sp-part,#sp-form[data-m="design"]>#sp-domain-remove,
+#sp-form[data-m="domain"]>label:not(:has(#sp-domain)),#sp-form[data-m="domain"]>#sp-remove{display:none!important}
+#sp-form label{display:grid;gap:4px;font-weight:600}#sp-form input,#sp-form select,#sp-form textarea{width:100%;box-sizing:border-box;padding:9px;border:1px solid #d7e0ea;border-radius:8px;font:inherit}#sp-form input[type=color]{height:42px;padding:3px}</style>
+    </div>
+
+<div class="px" style="margin-top:20px;">
+      <div id="po-box">
+        <div id="po-saved" role="status">Checking...</div>
+        <form id="po-form" autocomplete="off" novalidate>
+          <label>Name<input id="po-name" maxlength="60" placeholder="Name on your bank account"></label>
+          <label>Phone number<input id="po-phone" type="tel" inputmode="numeric" maxlength="10" placeholder="10 digit mobile number"></label>
+          <label>UPI ID<input id="po-upi" placeholder="example@bank" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+          <label>Enter UPI ID again<input id="po-upi2" placeholder="Type it again" autocapitalize="none" autocorrect="off" spellcheck="false" onpaste="return false"></label>
+          <button type="submit" class="btn-primary" id="po-save">Save payment details</button>
+          <div id="po-msg" role="status"></div>
+        </form>
+      </div>
+      <style>#po-box{color:#fff;font-size:13px}#po-saved{border:1px solid #F2B705;border-radius:10px;padding:10px 12px;font-weight:700;white-space:pre-line;line-height:1.8;overflow-wrap:anywhere}#po-saved.on{border-color:#4ade80}
+#po-form{display:grid;gap:12px;margin-top:14px}#po-form label{display:grid;gap:4px;font-weight:600}#po-form input{width:100%;box-sizing:border-box;padding:11px;border:1px solid #d7e0ea;border-radius:8px;font:inherit}</style>
+    </div>
+<script>
+/* Payment option: kept on api.neshapp.in, not on this device */
+(function () {
+  const $ = k => document.getElementById('po-' + k);
+  const id = () => localStorage.getItem('asfood_partner_id');
+  const url = shop => 'https://api.neshapp.in/shop-payout/' + encodeURIComponent(shop);
+  const say = t => { $('msg').textContent = t; };
+  const show = d => {
+    $('saved').textContent = d ? 'Name: ' + d.name + '\nPhone: ' + d.phone + '\nUPI ID: ' + d.upi : 'Not filled yet';
+    $('saved').classList.toggle('on', !!d);
+  };
+  async function load() {
+    const shop = id();
+    $('form').reset(); say(''); $('saved').textContent = 'Checking...'; $('saved').classList.remove('on');
+    try {
+      const r = await fetch(url(shop), { cache: 'no-store', headers: await window.neshShopHeaders() });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error();
+      if (shop !== id()) return;
+      show(j.details);
+      if (j.details) { $('name').value = j.details.name; $('phone').value = j.details.phone; $('upi').value = j.details.upi; }
+    } catch (e) { $('saved').textContent = 'Could not load your details. Open this page again.'; }
+  }
+  let open = false;
+  new MutationObserver(() => {
+    const p = $('box').closest('.acc-page'), on = !!p && p.classList.contains('on');
+    if (on && !open) load();
+    open = on;
+  }).observe(document.getElementById('screen-account'), { subtree: true, attributes: true, attributeFilter: ['class'] });
+  $('form').onsubmit = async e => {
+    e.preventDefault();
+    const shop = id(), name = $('name').value.trim(), phone = $('phone').value.trim();
+    const upi = $('upi').value.trim().toLowerCase(), upi2 = $('upi2').value.trim().toLowerCase();
+    if (!shop) return say('Please log in again');
+    if (!name) return say('Enter the name');
+    if (!/^[6-9]\d{9}$/.test(phone)) return say('Enter a correct 10 digit phone number');
+    if (!/^[a-z0-9._-]{2,}@[a-z][a-z0-9.]+$/.test(upi)) return say('Enter a correct UPI ID, like example@bank');
+    if (upi !== upi2) return say('The two UPI IDs do not match');
+    $('save').disabled = true; say('Saving...');
+    try {
+      const r = await fetch(url(shop), { method: 'PUT', headers: await window.neshShopHeaders(), body: JSON.stringify({ name, phone, upi }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(r.status === 404 ? 'saving is not switched on yet' : j.error || 'error ' + r.status);
+      if (shop === id()) { show({ name, phone, upi }); $('upi2').value = ''; say('Saved'); }
+    } catch (err) { say('Not saved: ' + (err.message === 'Failed to fetch' ? 'saving is not switched on yet, or no internet' : err.message)); }
+    $('save').disabled = false;
+  };
+})();
+</script>
+
+<div class="px" style="margin-top:20px;">
+      <details id="pg-box">
+        <summary>💳 Online payment<small>Get money straight into your bank</small></summary>
+        <div id="pg-state" role="status">Checking...</div>
+        <form id="pg-form" autocomplete="off">
+          <b>1. Create a Razorpay account</b>
+          <p>Sign up at razorpay.com and finish KYC with your bank details.</p>
+          <b>2. Get your two keys</b>
+          <p>In Razorpay open <b>Account &amp; Settings → API keys → Generate key</b>. Copy both at once, the secret is shown only one time.</p>
+          <b>3. Paste them here and save</b>
+          <label>Key ID<input id="pg-id" placeholder="rzp_live_..." autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+          <label>Key Secret<input id="pg-secret" type="password" autocomplete="new-password"></label>
+          <button type="submit" class="btn-primary" id="pg-save">Save keys</button>
+          <button type="button" class="btn-danger" id="pg-remove" style="display:none;">Turn off online payment</button>
+          <div id="pg-msg" role="status"></div>
+          <p>🔒 Never share your Key Secret with anyone. NESH will not ask for your bank password, OTP or UPI PIN.</p>
+          <p>Before you deliver an online order, check the money in your Razorpay app.</p>
+        </form>
+      </details>
+      <style>#pg-box{border:1px solid #6E8CAE;border-radius:14px;padding:14px;color:#fff}
+#pg-box summary{font-weight:700;font-size:15px;cursor:pointer}#pg-box summary small{display:block;font-weight:400;font-size:12px;opacity:.8}
+#pg-state{margin-top:12px;border:1px solid #F2B705;border-radius:10px;padding:10px 12px;font-weight:700;font-size:13px}
+#pg-state.on{border-color:#4ade80}
+#pg-form{display:grid;gap:10px;margin-top:14px;font-size:13px;line-height:1.6}#pg-form p{margin:-6px 0 4px;color:#fff}
+#pg-form label{display:grid;gap:4px;font-weight:600}#pg-form input{width:100%;box-sizing:border-box;padding:10px;border:1px solid #d7e0ea;border-radius:8px;font:inherit}</style>
     </div>
 
 <div class="px" style="margin-top:24px;">
@@ -1614,7 +1750,8 @@ html.session-boot #shop-loader{display:flex}
   var sc=document.getElementById('screen-account'), $=function(id){return document.getElementById(id)};
   var cats=[
    ['shop','🏪','Shop profile','Photos, phone number',['#rest-photo-upload-wrap','^#banner-photo-upload-wrap','#banner-photo-upload-wrap','^#banner-photo-remove-btn','^#shop-phone-card','^#rest-id-box']],
-   ['premium','👑','Premium','Shop page design, your own domain',['^#sp-box']],
+   ['pay','🏦','Payment option','Name, phone number, UPI ID',['^#po-box']],
+   ['premium','👑','Premium','Shop page design, your domain, online payment',['^#sp-box','^#pg-box']],
    ['orders','🕒','Orders and timing','Open or closed, hours, minimum order',['^#shop-avail-card','^#shop-hours-card','^#shop-minorder-card','^#shop-eta-card']],
    ['delivery','🛵','Location','Shop address and map location',['^#account-address','^#zone-nav-card','^#delivery-charges-nav-card']],
    ['offers','🎁','Offers','Shop discount',['^#shop-discount-nav-card']],
@@ -2436,6 +2573,11 @@ html.session-boot #shop-loader{display:flex}
           <div class="op-home-icon">🛒</div>
           <h3>Groceries Reward</h3>
           <p>After N Groceries orders: coupon or free item (Groceries only)</p>
+        </div>
+        <div class="op-home-card" onclick="opOpenSection('gateway'); opPgLoad();">
+          <div class="op-home-icon">💳</div>
+          <h3>Payment Gateway</h3>
+          <p>NESH's own Razorpay keys for orders from the customer app</p>
         </div>
         <div class="op-home-card" onclick="opOpenSection('recall')">
           <div class="op-home-icon">📲</div>
@@ -3627,6 +3769,56 @@ html.session-boot #shop-loader{display:flex}
       <div id="op-sm-list"></div>
     </div>
   </div>
+
+  <div class="op-section" id="op-section-gateway">
+    <div class="op-section-header">
+      <button class="op-back-btn" onclick="opOpenSection('home')">←</button>
+      <h2>Payment Gateway</h2>
+    </div>
+    <div class="op-section-body">
+      <p class="op-note" id="op-pg-state" role="status" style="font-weight:700"></p>
+      <p class="op-note">These are NESH's keys, for the customer app only. A shop's quick-order link uses the shop's own keys.</p>
+      <label class="op-note" style="display:block">Key ID<input id="op-pg-id" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="rzp_live_..." style="width:100%;box-sizing:border-box;padding:10px;margin:4px 0 10px"></label>
+      <label class="op-note" style="display:block">Key Secret<input id="op-pg-secret" type="password" autocomplete="new-password" style="width:100%;box-sizing:border-box;padding:10px;margin:4px 0 10px"></label>
+      <button type="button" class="op-btn op-btn-push" id="op-pg-save" onclick="opPgSend('PUT')">Save keys</button>
+      <button type="button" class="op-btn" onclick="if(confirm('Remove NESH keys?'))opPgSend('DELETE')">Remove keys</button>
+      <p class="op-note" id="op-pg-msg" role="status"></p>
+    </div>
+  </div>
+<script>
+async function opPgApi(method, body) {
+  const tok = neshOpToken();
+  if (!tok) throw new Error('Log out of the operator panel and log in again');
+  const opt = { method, cache: 'no-store', headers: { Authorization: 'Bearer ' + tok } };
+  if (body) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const r = await fetch('https://api.neshapp.in/operator/gateway', opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) throw new Error(r.status === 404 ? 'Server script is not installed yet' : j.error || 'error ' + r.status);
+  return j;
+}
+async function opPgLoad() {
+  const st = document.getElementById('op-pg-state');
+  st.textContent = 'Checking...';
+  ['op-pg-id', 'op-pg-secret'].forEach(i => document.getElementById(i).value = '');
+  document.getElementById('op-pg-msg').textContent = '';
+  try {
+    const j = await opPgApi('GET');
+    st.textContent = j.mode ? (j.mode === 'live' ? 'Live' : 'Test') + ' key saved, ending ' + j.last4 + (j.mode === 'live' ? '. Customer app shows Pay online.' : '. Test it with a customer web link ending ?paytest=1') : 'No keys saved';
+  } catch (e) { st.textContent = 'Could not check: ' + e.message; }
+}
+async function opPgSend(method) {
+  const msg = document.getElementById('op-pg-msg'), btn = document.getElementById('op-pg-save');
+  const keyId = document.getElementById('op-pg-id').value.trim(), keySecret = document.getElementById('op-pg-secret').value.trim();
+  if (method === 'PUT' && (!keyId || !keySecret)) { msg.textContent = 'Enter both keys'; return; }
+  btn.disabled = true; msg.textContent = 'Please wait...';
+  try {
+    await opPgApi(method, method === 'PUT' ? { keyId, keySecret } : null);
+    await opPgLoad();
+    msg.textContent = method === 'PUT' ? 'Saved' : 'Removed';
+  } catch (e) { msg.textContent = 'Not done: ' + e.message; }
+  btn.disabled = false;
+}
+</script>
 
   <!-- RECALL CUSTOMERS — Oracle server (api.neshapp.in /operator/recall/*): message, customer list (name, phone, last order date) and last-sent date all live there, not in Firebase -->
   <div class="op-section" id="op-section-recall">
@@ -7611,13 +7803,51 @@ const CUSTOMER_APP_BASE_URL = "https://nesh-group.github.io/NESH-APP/";
 // specific shop server-side (so WhatsApp/etc. show the shop's real photo +
 // name) then redirects the human visitor into the actual customer app.
 const SHOP_LINK_PREVIEW_BASE_URL = "https://shop-preview.raise3715.workers.dev";
+const shopDomains = {}; // shop id -> its live domain
 function buildShopLink(id) {
-  return "https://neshapp.in/" + encodeURIComponent(id);
+  return shopDomains[id] ? "https://" + shopDomains[id] : "https://neshapp.in/" + encodeURIComponent(id);
 }
 function renderShopLink(id) {
   const el = document.getElementById('shop-link-value');
   if (!el) return;
   el.textContent = id ? buildShopLink(id) : "—";
+  let old = document.getElementById('shop-link-old');
+  if (!old) {
+    old = document.createElement('p'); old.id = 'shop-link-old';
+    old.style.cssText = 'margin:-4px 0 12px;font-size:11px;opacity:.65;word-break:break-all;user-select:all';
+    el.after(old);
+  }
+  old.textContent = shopDomains[id] ? "NESH link: https://neshapp.in/" + encodeURIComponent(id) : "";
+  if (id && window.neshDomainRefresh) window.neshDomainRefresh(id, false);
+}
+const domainChecked = {};
+window.neshDomainRefresh = async function (id, force) {
+  if (!force && Date.now() - (domainChecked[id] || 0) < 60000) return;
+  domainChecked[id] = Date.now();
+  try {
+    const r = await fetch('https://api.neshapp.in/shop-page/' + encodeURIComponent(id), { headers: await window.neshShopHeaders() });
+    const j = await r.json();
+    if (!r.ok || !j.ok) return;
+    shopDomains[id] = j.page && j.page.domainReady ? j.page.domain : '';
+    if (state.restId !== id) return;
+    renderShopLink(id);
+    const d = shopDomains[id], key = 'nesh_domain_seen_' + id + '_' + d;
+    if (d && !localStorage.getItem(key)) { localStorage.setItem(key, '1'); neshDomainCongrats(d); }
+  } catch (e) { domainChecked[id] = 0; }
+};
+function neshDomainCongrats(domain) {
+  const o = document.createElement('div');
+  o.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(4,14,30,.85);display:flex;align-items:center;justify-content:center;padding:24px';
+  o.innerHTML = '<div style="width:100%;max-width:340px;text-align:center;color:#fff;background:linear-gradient(160deg,#123A6B,#0B2545);border:2px solid #F2B705;border-radius:24px;padding:30px 22px;font-family:Inter,sans-serif">'
+    + '<div style="font-size:54px">🎉</div><p style="margin:6px 0;color:#F2B705;font-weight:800;letter-spacing:3px">NESH PREMIUM</p>'
+    + '<h2 style="margin:0 0 8px;font-size:24px">Congratulations!</h2><p style="margin:0 0 14px">Your own website is now live</p>'
+    + '<p data-d style="margin:0 0 18px;padding:12px;border-radius:12px;background:rgba(242,183,5,.16);font-weight:800;word-break:break-all"></p>'
+    + '<button data-s style="width:100%;padding:14px;border:0;border-radius:12px;background:#F2B705;color:#0B2545;font-weight:800;font-size:15px">📤 Share your website</button>'
+    + '<button data-c style="width:100%;padding:12px;margin-top:8px;border:0;background:none;color:#fff;opacity:.75">Close</button></div>';
+  o.querySelector('[data-d]').textContent = domain;
+  o.querySelector('[data-s]').onclick = () => { o.remove(); document.getElementById('shop-link-share-btn').click(); };
+  o.querySelector('[data-c]').onclick = () => o.remove();
+  document.body.appendChild(o);
 }
 document.getElementById('shop-link-copy-btn').addEventListener('click', () => {
   const id = state.restId || "";
@@ -24604,18 +24834,82 @@ document.addEventListener('DOMContentLoaded', function () {
 })();
 </script>
 <script>
+/* Online payment keys: sent to the server only, never stored on this device */
+(function () {
+  const $ = k => document.getElementById('pg-' + k);
+  if (!$('box')) return;
+  const api = 'https://api.neshapp.in/';
+  const show = (on, mode) => {
+    $('state').textContent = on ? '🟢 Ready: customers can pay you online' : mode === 'test' ? '🟡 Test keys saved: customers cannot see online payment' : '🟡 Off: add your keys to switch it on';
+    $('state').classList.toggle('on', on);
+    $('remove').style.display = on || mode ? '' : 'none';
+  };
+  async function status() {
+    const shop = localStorage.getItem('asfood_partner_id');
+    try {
+      const j = await (await fetch(api + 'pay/' + encodeURIComponent(shop), { cache: 'no-store' })).json();
+      if (!j.ok) throw new Error();
+      if (shop === localStorage.getItem('asfood_partner_id')) show(j.online, j.mode);
+    } catch (e) { $('state').textContent = 'Could not check. Close and open again.'; }
+  }
+  $('box').addEventListener('toggle', () => {
+    $('form').reset(); $('msg').textContent = '';
+    if ($('box').open) { $('state').textContent = 'Checking...'; $('remove').style.display = 'none'; status(); }
+  });
+  $('remove').onclick = async () => {
+    if (!window.confirm('Turn off online payment? Customers will not be able to pay you online.')) return;
+    const shop = localStorage.getItem('asfood_partner_id');
+    try {
+      const r = await fetch(api + 'shop-gateway/' + encodeURIComponent(shop), { method: 'DELETE', headers: await window.neshShopHeaders() });
+      if (!r.ok) throw new Error();
+      $('msg').textContent = 'Online payment turned off'; status();
+    } catch (e) { $('msg').textContent = 'Could not turn off. Try again.'; }
+  };
+  $('form').onsubmit = async e => {
+    e.preventDefault();
+    const shop = localStorage.getItem('asfood_partner_id');
+    const keyId = $('id').value.trim(), keySecret = $('secret').value.trim();
+    const say = t => { $('msg').textContent = t; };
+    if (!shop) return say('Please log in again');
+    if (!/^rzp_(test|live)_[A-Za-z0-9]+$/.test(keyId)) return say('Key ID should start with rzp_test_ or rzp_live_');
+    if (!keySecret) return say('Enter the Key Secret');
+    $('save').disabled = true; say('Saving...');
+    try {
+      const r = await fetch('https://api.neshapp.in/shop-gateway/' + encodeURIComponent(shop), { method: 'PUT', headers: await window.neshShopHeaders(), body: JSON.stringify({ keyId, keySecret }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(r.status === 404 ? 'online payment is not switched on yet' : j.error || 'error ' + r.status);
+      $('form').reset(); say('Keys saved'); status();
+    } catch (err) { say('Not saved: ' + (err.message === 'Failed to fetch' ? 'online payment is not switched on yet, or no internet' : err.message)); }
+    $('save').disabled = false;
+  };
+})();
+</script>
+<script>
 /* Design your shop page (saved on api.neshapp.in) */
 (function () {
   const $ = k => document.getElementById('sp-' + k);
   const F = ['template', 'color', 'font', 'banner', 'tagline', 'notice', 'domain', 'seoTitle', 'seoDesc'];
   const DEF = { template: 1, color: '#F2B705', font: 'Inter' };
   if (!$('box')) return;
-  let shop = null;
+  let shop = null, saved = null;
   const say = t => { $('msg').textContent = t; };
-  const seo = () => { $('seo').style.display = $('domain').value.trim() ? 'grid' : 'none'; };
+  const seo = () => {
+    $('seo').style.display = $('domain').value.trim() ? 'grid' : 'none';
+    // DNS "Name": the part before the main domain (shop.yourshop.com -> shop), @ for the main domain
+    const x = $('domain').value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0].split('.');
+    const main = /\.(co|net|org|gen|firm|ind|com)\.[a-z]{2}$/.test(x.join('.')) ? 3 : 2;
+    const name = x.slice(0, -main).join('.') || '@';
+    $('rec-name').textContent = name;
+    $('rec-copy').dataset.copy = name;
+  };
   const fill = p => {
+    saved = p || null;
+    $('domain-remove').style.display = p && p.domain ? '' : 'none';
+    $('domain-confirm').classList.remove('show');
     F.forEach(k => { $(k).value = (p && p[k]) || DEF[k] || ''; });
-    $('domain-state').textContent = p && p.domain ? (p.domainReady ? 'Domain is live.' : 'Domain saved. Setup is pending, contact NESH.') : '';
+    $('domain-state').textContent = p && p.domain ? (p.domainReady ? '🟢 Active: ' + p.domain + ' is live' : '🟡 Pending: ' + p.domain + ' is saved. Contact NESH.') : '';
+    $('domain-state').classList.toggle('live', !!(p && p.domainReady));
+    $('check-msg').textContent = '';
     seo();
   };
   async function call(id, method, body) {
@@ -24629,19 +24923,56 @@ document.addEventListener('DOMContentLoaded', function () {
     shop = null; $('save').disabled = true; fill(null);
     if (!id) return say('Please log in again');
     say('Loading...');
-    try { const j = await call(id, 'GET'); fill(j.page); shop = id; $('save').disabled = false; say(''); }
+    try { const j = await call(id, 'GET'); window.neshDomainRefresh(id, true); fill(j.page); shop = id; $('save').disabled = false; say(''); }
     catch (e) { say('Could not load: ' + e.message + '. Close and open again.'); }
   }
   async function change(method, body, done) {
     if (!shop || shop !== localStorage.getItem('asfood_partner_id')) return load();
     $('save').disabled = true; say('Saving...');
-    try { await call(shop, method, body); if (method === 'DELETE') fill(null); say(done); }
+    try { await call(shop, method, body); if (method === 'DELETE') fill(null); else fill(await call(shop, 'GET').then(j => j.page, () => body)); say(done); window.neshDomainRefresh(shop, true); }
     catch (e) { say('Not saved: ' + e.message); }
     $('save').disabled = false;
   }
   $('box').addEventListener('toggle', () => { if ($('box').open) load(); });
-  $('domain').addEventListener('input', seo);
+  const clean = () => $('domain').value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0];
+  $('domain').addEventListener('input', () => { $('check-msg').textContent = ''; seo(); });
+  $('domain').addEventListener('change', () => { $('domain').value = clean(); seo(); });
+  document.querySelectorAll('#sp-help [data-copy]').forEach(b => { b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copied'; }
+    catch (e) { b.textContent = 'Hold to copy'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+  }; });
+  $('check').onclick = async () => {
+    const d = clean(), out = t => { if (clean() === d) $('check-msg').textContent = t; };
+    if (!d.includes('.')) return out('Type your domain name first.');
+    out('Checking...');
+    try {
+      const j = await (await fetch('https://dns.google/resolve?type=A&name=' + encodeURIComponent(d))).json();
+      const ips = (j.Answer || []).filter(a => a.type === 1).map(a => a.data);
+      if (!ips.length) out('❌ No record found yet. Add it, wait a few minutes and check again.');
+      else if (ips.every(ip => ip === '130.210.69.34')) out('✅ DNS is correct. Now tap Save domain.');
+      else out('❌ Your domain points to ' + ips.join(', ') + '. Keep only one A record: 130.210.69.34');
+    } catch (e) { out('Could not check now. Check your internet and try again.'); }
+  };
+  const tabs = document.querySelectorAll('#sp-form .sp-tab');
+  tabs.forEach(t => { t.onclick = () => {
+    $('form').dataset.m = t.dataset.m;
+    tabs.forEach(x => x.classList.toggle('on', x === t));
+    $('save').textContent = t.dataset.m === 'domain' ? 'Save domain' : 'Save design';
+  }; });
   $('save').onclick = () => change('PUT', Object.fromEntries(F.map(k => [k, $(k).value.trim()])), 'Saved');
+  $('domain-remove').onclick = () => {
+    $('dc-name').textContent = saved.domain;
+    $('domain-confirm').classList.add('show');
+  };
+  $('dc-no').onclick = () => $('domain-confirm').classList.remove('show');
+  $('dc-yes').onclick = () => {
+    $('domain-confirm').classList.remove('show');
+    // send the saved values, so unsaved edits in the form are not published
+    const body = Object.fromEntries(F.map(k => [k, String(saved[k] || DEF[k] || '')]));
+    body.domain = '';
+    change('PUT', body, 'Domain removed');
+  };
   let armed = 0;
   $('remove').onclick = () => {
     if (Date.now() - armed > 4000) { armed = Date.now(); return say('Tap Remove again to confirm'); }
