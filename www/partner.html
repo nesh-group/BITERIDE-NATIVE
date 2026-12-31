@@ -2681,6 +2681,11 @@ html.session-boot #shop-loader{display:flex}
           <h3>Taxi Fare</h3>
           <p>Set the per-km taxi rate and a platform fee per ride — leave at 0 to leave off</p>
         </div>
+        <div class="op-home-card" onclick="opOpenSection('grocery-hours')">
+          <div class="op-home-icon">⏰</div>
+          <h3>Grocery Time</h3>
+          <p>Daily open and close time for groceries</p>
+        </div>
         <div class="op-home-card" onclick="opOpenSection('extra-km')">
           <div class="op-home-icon">📏</div>
           <h3>Free Delivery: Extra km Only</h3>
@@ -2975,6 +2980,8 @@ html.session-boot #shop-loader{display:flex}
     <div class="op-section-body">
       <p class="op-note" style="margin-bottom:10px;">Make a category (e.g. Vegetables), tick every item that belongs in it and save. Customers see it as a tab at the top of NESH Store — tapping it shows only those items. Use ▲ ▼ to set the tab order. An item can be in more than one category, and it still shows under "All".</p>
       <button type="button" class="op-btn op-btn-push" onclick="opOpenCategoryEditor(null)">➕ New category</button>
+      <input type="file" id="op-neshcat-import-input" accept=".xlsx,.xls,.csv" style="display:none;" onchange="opNeshCatImport(event)" />
+      <button type="button" class="op-btn op-btn-push" onclick="document.getElementById('op-neshcat-import-input').click()">📥 Import NESH Store categories (Excel)</button>
       <div id="op-cat-list"></div>
     </div>
   </div>
@@ -3026,6 +3033,8 @@ html.session-boot #shop-loader{display:flex}
       <p class="op-note" style="margin:16px 0 6px;"><b>📥 Import</b> — upload the same Excel file (after editing, or a new one in the same columns) for all shops together. Each row goes to the shop named in its <b>Shop ID</b> (or <b>Shop Name</b>) column, and Food / Groceries is detected from that shop automatically. An item the shop already has (same name) is updated; a new name is added. Items are never deleted.</p>
       <input type="file" id="op-sx-import-input" accept=".xlsx,.xls,.csv" style="display:none;" onchange="opSxImportFile(event)" />
       <button type="button" class="op-btn op-btn-push" id="op-sx-import-btn" onclick="document.getElementById('op-sx-import-input').click()">📥 Import stock for all shops (Excel)</button>
+      <p class="op-note" style="margin:16px 0 6px;"><b>🗂️ NESH Store categories</b> — set the NESH Store tabs from the <b>Category</b> column of the same Excel file.</p>
+      <button type="button" class="op-btn op-btn-push" onclick="document.getElementById('op-neshcat-import-input').click()">📥 Import NESH Store categories (Excel)</button>
       <p class="op-note" style="margin:16px 0 6px;"><b>📷 Step 1 — Photos → links Excel</b> — pick many photos (or one .zip of photos). <b>Name each photo file exactly like the item name</b> (e.g. "Chicken Biryani.jpg"). Every photo is uploaded and you get an Excel with <b>Name</b> and <b>Photo</b> (link). This does not change any shop's stock. Then use <b>Import item photos</b> below to put them on the items.</p>
       <input type="file" id="op-sx-photo-gen-input" accept="image/*,.zip" multiple style="display:none;" onchange="opSxPhotoGen(event)" />
       <button type="button" class="op-btn op-btn-push" id="op-sx-photo-gen-btn" onclick="document.getElementById('op-sx-photo-gen-input').click()">📷 Upload photos → get links Excel</button>
@@ -4368,6 +4377,9 @@ async function opPgSend(method) {
         <div style="margin-bottom:10px;">
           <label style="color:#15803d;font-size:.8rem;">Or pick an exact end date &amp; time (overrides the list above)<br><input type="datetime-local" id="op-fo-until" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;"></label>
         </div>
+        <div style="margin-bottom:10px;color:#15803d;font-size:.8rem;">Every day only between (leave empty = all day)<br>
+          <input type="time" id="op-fo-from" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;"> to <input type="time" id="op-fo-to" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;color-scheme:light;">
+        </div>
         <button type="button" class="op-btn op-btn-push" onclick="opFoSave()">🎁 Add offer</button>
         <p class="op-note" id="op-fo-status" style="margin-top:10px;"></p>
       </div>
@@ -4483,6 +4495,20 @@ async function opPgSend(method) {
       <label style="display:flex;align-items:center;gap:10px;margin:14px 0;font-weight:700;"><input type="checkbox" id="op-extra-km-on" style="width:22px;height:22px;"> Charge only the extra km beyond free delivery</label>
       <div><button type="button" class="op-btn op-btn-push" onclick="opSaveExtraKm()">💾 Save</button></div>
       <p class="op-note" id="op-extra-km-status" style="margin-top:10px;"></p>
+    </div>
+  </div>
+
+  <div class="op-section" id="op-section-grocery-hours">
+    <div class="op-section-header">
+      <button class="op-back-btn" onclick="opOpenSection('home')">←</button>
+      <h2>Grocery Time</h2>
+    </div>
+    <div class="op-section-body">
+      <p class="op-note">One daily time for groceries in all areas. Outside it, customers see "Grocery closed" and can't order.</p>
+      <label style="display:flex;align-items:center;gap:10px;margin:14px 0;font-weight:700;"><input type="checkbox" id="op-gh-on" style="width:22px;height:22px;"> Use grocery time</label>
+      <p class="op-note">Open from <input type="time" id="op-gh-from" style="color-scheme:light;padding:8px;"> to <input type="time" id="op-gh-to" style="color-scheme:light;padding:8px;"></p>
+      <button type="button" class="op-btn op-btn-push" onclick="opGhSave()">💾 Save</button>
+      <p class="op-note" id="op-gh-status"></p>
     </div>
   </div>
 
@@ -11993,6 +12019,7 @@ function opOpenSection(name) {
   if (name === 'taxi-fare') opLoadTaxiFare();
   if (name === 'gst') opLoadGst();
   if (name === 'extra-km') opLoadExtraKm();
+  if (name === 'grocery-hours') opGhLoad();
   if (name === 'rain-surge') opLoadRainSurge();
   if (name === 'support-phone') opLoadSupportPhone();
   if (name === 'test-location') opLoadTestLocation();
@@ -13060,6 +13087,24 @@ function opSaveTaxiFare() {
    Stored at app_config/gst = { food, groceries, mart, taxi, updatedAt }
    (each a percent, 0 = no GST for that card). */
 /* ---- Free delivery: extra km only. Stored at app_config/deliveryExtraKmOnly = { on, updatedAt } ---- */
+function opGhLoad() {
+  const { db, ref, get } = window.fb, st = document.getElementById('op-gh-status');
+  get(ref(db, 'app_config/groceryHours')).then(s => {
+    const d = s.val() || {};
+    document.getElementById('op-gh-on').checked = !!d.on;
+    document.getElementById('op-gh-from').value = d.from || '';
+    document.getElementById('op-gh-to').value = d.to || '';
+    st.textContent = d.updatedAt ? 'Last updated ' + d.updatedAt : 'Not set yet.';
+  }).catch(e => { st.textContent = 'Error: ' + e.message; });
+}
+function opGhSave() {
+  const { db, ref, set } = window.fb, st = document.getElementById('op-gh-status');
+  const on = document.getElementById('op-gh-on').checked, from = document.getElementById('op-gh-from').value, to = document.getElementById('op-gh-to').value;
+  if (on && (!from || !to || from === to)) { st.textContent = 'Set two different times.'; return; }
+  set(ref(db, 'app_config/groceryHours'), { on, from, to, updatedAt: new Date().toLocaleString() })
+    .then(() => { st.textContent = on ? 'Saved — grocery time is on.' : 'Saved — grocery is always open.'; })
+    .catch(e => { st.textContent = 'Error: ' + e.message; });
+}
 function opLoadExtraKm() {
   const status = document.getElementById('op-extra-km-status');
   status.textContent = 'Loading current setting...';
@@ -15191,7 +15236,8 @@ function opFoRenderList() {
     row.className = 'op-partner-row';
     row.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid #cfe6d5;';
     const status = expired ? '⛔ Expired' : off ? '⏸ Switched off' : '✅ Live' + (o.expiresAt ? ' until ' + new Date(Number(o.expiresAt)).toLocaleString() : ' (no time limit)');
-    row.innerHTML = '<div style="flex:1;min-width:180px;"><div class="op-partner-name">Items total ₹' + escapeHtml(String(o.minAmount)) + ' → ' + escapeHtml(String(o.qty || 1)) + ' × ' + escapeHtml(o.itemName || o.itemKey) + ' FREE</div><div class="op-partner-sub">' + status + '</div></div>';
+    const daily = o.dailyFrom && o.dailyTo ? ' · daily ' + o.dailyFrom + ' – ' + o.dailyTo : '';
+    row.innerHTML = '<div style="flex:1;min-width:180px;"><div class="op-partner-name">Items total ₹' + escapeHtml(String(o.minAmount)) + ' → ' + escapeHtml(String(o.qty || 1)) + ' × ' + escapeHtml(o.itemName || o.itemKey) + ' FREE</div><div class="op-partner-sub">' + status + escapeHtml(daily) + '</div></div>';
     const tg = document.createElement('button'); tg.type = 'button'; tg.className = 'op-btn'; tg.style.margin = '0'; tg.textContent = off ? 'Switch on' : 'Switch off';
     tg.onclick = () => opFoToggle(o.id, off);
     const del = document.createElement('button'); del.type = 'button'; del.className = 'op-btn op-btn-danger'; del.style.margin = '0'; del.textContent = 'Delete';
@@ -15199,19 +15245,60 @@ function opFoRenderList() {
     row.appendChild(tg); row.appendChild(del); box.appendChild(row);
   });
 }
-function opFoRenderItemSelect() {
-  const sel = document.getElementById('op-fo-item'); if (!sel) return;
-  const q = ((document.getElementById('op-fo-search') || {}).value || '').trim().toLowerCase();
-  const keep = sel.value;
-  const items = opGroceriesCatalogGroups().filter(g => (g.unit || 'piece') === 'piece' && (!q || (g.name || '').toLowerCase().includes(q)))
-    .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+/* Tap-to-pick list for a free item. The hidden <select> still holds the chosen value. */
+const opPickAllOnly = {}, opPickWant = {};
+function opItemPicker(selId, searchId, wantKey) {
+  const sel = document.getElementById(selId); if (!sel) return;
+  sel.style.display = 'none';
+  let box = document.getElementById(selId + '-pick');
+  if (!box) { box = document.createElement('div'); box.id = selId + '-pick'; sel.parentNode.appendChild(box); }
+  const q = ((document.getElementById(searchId) || {}).value || '').trim().toLowerCase();
+  if (wantKey) opPickWant[selId] = wantKey;
+  const keep = opPickWant[selId] || sel.value;
+  const live = s => !s.unavailable && !s.shopSuspended && !s.shopOff;
+  const total = (opAllPartners || []).filter(p => p.businessType === 'groceries' && p.status !== 'suspended' && !p.shopUnavailable).length;
+  const all = opGroceriesCatalogGroups().filter(g => (g.unit || 'piece') === 'piece')
+    .map(g => ({ key: opNeshItemKey(g), name: g.name, n: new Set(g.shops.filter(live).map(s => s.shopId)).size }))
+    .sort((a, b) => (b.n - a.n) || a.name.localeCompare(b.name));
+  const shown = all.filter(x => (!q || x.name.toLowerCase().includes(q)) && (!opPickAllOnly[selId] || (total && x.n >= total)));
+  // keep the current choice in the select even when the search hides it
   sel.innerHTML = '';
-  const none = document.createElement('option'); none.value = ''; none.textContent = items.length ? '— Pick the free item —' : 'No matching piece items in the Groceries catalog'; sel.appendChild(none);
-  items.slice(0, 300).forEach(g => {
-    const o = document.createElement('option'); o.value = opNeshItemKey(g); o.dataset.name = g.name; o.textContent = g.name;
-    if (o.value === keep) o.selected = true; sel.appendChild(o);
+  sel.add(new Option('', ''));
+  all.forEach(x => { const o = new Option(x.name, x.key); o.dataset.name = x.name; sel.add(o); });
+  sel.value = all.some(x => x.key === keep) ? keep : '';
+  const oldTop = (box.querySelector('[data-list]') || {}).scrollTop || 0;
+  box.innerHTML = '';
+  const chosen = all.find(x => x.key === sel.value);
+  const head = document.createElement('div');
+  head.style.cssText = 'font-size:.85rem;font-weight:700;color:#15803d;margin-bottom:6px;';
+  head.textContent = chosen ? '✅ Selected: ' + chosen.name : 'Tap an item to select it';
+  const lab = document.createElement('label');
+  lab.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:.8rem;color:#15803d;margin-bottom:6px;';
+  const chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = !!opPickAllOnly[selId];
+  chk.style.cssText = 'width:18px;height:18px;margin:0;accent-color:#15803d;';
+  chk.onchange = () => { opPickAllOnly[selId] = chk.checked; opItemPicker(selId, searchId); };
+  lab.append(chk, 'Only items available in all ' + total + ' shops');
+  const list = document.createElement('div'); list.dataset.list = '1';
+  list.style.cssText = 'max-height:300px;overflow-y:auto;border:1px solid #cfe6d5;';
+  shown.forEach(x => {
+    const b = document.createElement('button'); b.type = 'button';
+    const on = x.key === sel.value;
+    b.style.cssText = 'display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;padding:11px 10px;border:0;border-bottom:1px solid #e4f0e8;font-family:inherit;font-size:.85rem;cursor:pointer;color:#14532d;background:' + (on ? '#d1fae5' : '#fff') + ';';
+    const a = document.createElement('span'); a.textContent = (on ? '✔ ' : '') + x.name;
+    const c = document.createElement('span'); c.style.cssText = 'white-space:nowrap;color:#475569;font-size:.72rem;';
+    c.textContent = total && x.n >= total ? 'All shops' : x.n + ' of ' + total + ' shops';
+    b.append(a, c);
+    b.onclick = () => { delete opPickWant[selId]; sel.value = x.key; opItemPicker(selId, searchId); };
+    list.appendChild(b);
   });
+  if (!shown.length) {
+    list.style.padding = '12px'; list.style.fontSize = '.82rem';
+    list.textContent = !all.length ? 'Items are loading… If nothing appears, choose a zone first.' : 'No items match. Clear the search or untick "all shops".';
+  }
+  box.append(head, lab, list);
+  list.scrollTop = oldTop;
 }
+function opFoRenderItemSelect() { opItemPicker('op-fo-item', 'op-fo-search'); }
 function opFoSave() {
   const st = document.getElementById('op-fo-status');
   const amount = parseFloat(document.getElementById('op-fo-amount').value);
@@ -15223,10 +15310,12 @@ function opFoSave() {
   const untilV = document.getElementById('op-fo-until').value, untilMs = untilV ? new Date(untilV).getTime() : 0;
   if (untilV && !(untilMs > Date.now())) { st.textContent = 'The end date & time must be in the future.'; return; }
   const expAt = untilMs > 0 ? untilMs : (hours > 0 ? Date.now() + hours * 3600000 : 0);
+  const dailyFrom = document.getElementById('op-fo-from').value, dailyTo = document.getElementById('op-fo-to').value;
+  if (!dailyFrom !== !dailyTo || (dailyFrom && dailyFrom === dailyTo)) { st.textContent = 'Set two different times, or leave both empty.'; return; }
   const { db, ref, push, set } = window.fb;
   const name = sel.options[sel.selectedIndex].dataset.name || sel.value;
-  set(push(ref(db, 'app_config/freeItemOffers')), { minAmount: amount, itemKey: sel.value, itemName: name, qty, on: true, expiresAt: expAt, ts: Date.now() })
-    .then(() => { st.textContent = 'Saved — customers get "' + name + '" free when their items total reaches ₹' + amount + '.'; document.getElementById('op-fo-amount').value = ''; document.getElementById('op-fo-until').value = ''; opFoLoad(); })
+  set(push(ref(db, 'app_config/freeItemOffers')), { minAmount: amount, itemKey: sel.value, itemName: name, qty, dailyFrom, dailyTo, on: true, expiresAt: expAt, ts: Date.now() })
+    .then(() => { st.textContent = 'Saved — customers get "' + name + '" free when their items total reaches ₹' + amount + '.'; document.getElementById('op-fo-amount').value = ''; document.getElementById('op-fo-until').value = ''; document.getElementById('op-fo-from').value = ''; document.getElementById('op-fo-to').value = ''; opFoLoad(); })
     .catch(err => { st.textContent = 'Error: ' + err.message; });
 }
 function opFoToggle(id, turnOn) {
@@ -15581,7 +15670,7 @@ async function neshOpMulti(list) {
 const opMenuSubs = {}, opMenuP = {}, opMenuData = {}, opMenuLoaded = new Set(), opFullShops = new Set(), opShopReady = new Set();
 const OP_SHOP_KNOWN_KEYS = ['orders', 'settlements', 'commissionHistory', 'commissionTiers', 'restaurantName', 'approvalStatus', 'businessType', 'goSeries', 'verified', 'phone',
   'itemCategories', 'popularItems', 'suggestItems', 'martRanges', 'bannerPhoto', 'activeSession', 'rejectionReason', 'priceMarkup', 'orderRollup', 'ratingSum', 'ratingCount'];
-const OP_MENU_SECTIONS = ['trending', 'groceries-catalog', 'nesh-item-order', 'nesh-sections', 'nesh-categories', 'item-categories', 'groceries-queue'];
+const OP_MENU_SECTIONS = ['trending', 'groceries-catalog', 'nesh-item-order', 'nesh-sections', 'nesh-categories', 'item-categories', 'groceries-queue', 'free-offers', 'loyalty-store'];
 function opDropShop(id) {
   try { if (opShopSubs[id]) opShopSubs[id](); } catch (e) {}
   try { if (opMenuSubs[id]) opMenuSubs[id](); } catch (e) {}
@@ -15750,6 +15839,10 @@ function opApplyPartners(list, full) {
     if (neshCatSec && neshCatSec.classList.contains('active')) opRenderNeshCategories();
     const catEditorModal = document.getElementById('op-category-editor-modal');
     if (catEditorModal && catEditorModal.classList.contains('show')) opRenderCategoryEditorItems();
+    const foSec = document.getElementById('op-section-free-offers');
+    if (foSec && foSec.classList.contains('active')) { try { opFoRenderItemSelect(); } catch (e) {} }
+    const lsSec = document.getElementById('op-section-loyalty-store');
+    if (lsSec && lsSec.classList.contains('active')) { try { opLsRenderItemSelect(); } catch (e) {} }
     const trendSec = document.getElementById('op-section-trending');
     if (trendSec && trendSec.classList.contains('active')) { try { opRenderTrending(); } catch (e) {} }
     const itemCatSec = document.getElementById('op-section-item-categories');
@@ -16993,6 +17086,59 @@ function opListenNeshCategories() {
     const sec = document.getElementById('op-section-nesh-categories');
     if (sec && sec.classList.contains('active')) opRenderNeshCategories();
   });
+}
+
+// Set NESH Store categories from an Excel file with Name, Unit, Category columns.
+async function opNeshCatImport(e) {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const wbk = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const rows = XLSX.utils.sheet_to_json(wbk.Sheets[wbk.SheetNames[0]], { defval: '' });
+    const keys = Object.keys(rows[0] || {});
+    const find = n => keys.find(k => k.trim().toLowerCase() === n);
+    const nameKey = find('name'), unitKey = find('unit'), catKey = find('category');
+    if (!nameKey || !catKey) { alert('The file needs "Name" and "Category" columns.'); return; }
+    const groups = opGroceriesCatalogGroups();
+    if (!groups.length) { alert('Items are still loading. Try again in a moment.'); return; }
+    const byName = {};
+    groups.forEach(g => { const n = (g.name || '').trim().toLowerCase(); (byName[n] = byName[n] || []).push(g); });
+    // Older tab names are treated as the same category, so they are renamed, not duplicated
+    const alias = { vegtable: 'vegetables', vegetable: 'vegetables', fruit: 'fruits', meat: 'chicken & meat', powder: 'powders & masala' };
+    const canon = v => { const k = String(v).trim().toLowerCase(); return alias[k] || k; };
+    const cats = new Map(), missing = new Set();
+    rows.forEach(row => {
+      const n = String(row[nameKey]).trim().toLowerCase();
+      if (!n) return;
+      let match = byName[n] || [];
+      if (!match.length) { missing.add(String(row[nameKey]).trim()); return; }
+      const unit = unitKey ? String(row[unitKey]).trim().toLowerCase() : '';
+      const same = match.filter(g => (g.unit || 'piece') === unit);
+      if (same.length) match = same;
+      String(row[catKey]).split(/[|;]/).map(c => c.trim().slice(0, 30)).filter(Boolean).forEach(c => {
+        if (!cats.has(canon(c))) cats.set(canon(c), { name: c, items: new Set() });
+        match.forEach(g => cats.get(canon(c)).items.add(opNeshItemKey(g)));
+      });
+    });
+    if (!cats.size) { alert('No matching items with a category were found.'); return; }
+    if (!confirm('Set ' + cats.size + ' NESH Store categories?\n\nThe items in these categories will be replaced by the file.' + (missing.size ? '\n' + missing.size + ' item names were not found in the store.' : ''))) return;
+    const { db, ref, push, update } = window.fb;
+    const base = 'app_config/neshStoreCategories', up = {};
+    let order = 0;
+    cats.forEach((c, k) => {
+      const old = opNeshCategories.find(x => canon(x.name) === k);
+      const id = old ? old.id : push(ref(db, base)).key;
+      up[id + '/name'] = c.name;
+      up[id + '/items'] = Array.from(c.items);
+      up[id + '/order'] = ++order;
+    });
+    opNeshCategories.filter(x => !cats.has(canon(x.name))).forEach(x => { up[x.id + '/order'] = ++order; });
+    await update(ref(db, base), up);
+    showToast(cats.size + ' categories saved');
+  } catch (err) {
+    alert('Import failed: ' + (err && err.message ? err.message : 'check your connection.'));
+  }
 }
 
 function opRenderNeshCategories() {
@@ -23303,7 +23449,7 @@ function opHomeSearch(q) {
       ['shops', '🍽️', 'Shops', ['partners', 'shop-categories', 'shop-order', 'shop-zones', 'shop-deals', 'blue-tick', 'go-series', 'category-order']],
       ['drivers', '🚚', 'Drivers', ['drivers', 'driver-sos', 'zones', 'driver-config', 'driver-posters', 'driver-shifts']],
       ['store', '🛒', 'NESH Store & Stock', ['groceries-catalog', 'nesh-item-order', 'nesh-suggest', 'nesh-sections', 'nesh-categories', 'item-categories', 'stock-xfer', 'loyalty-store']],
-      ['pricing', '💸', 'Delivery & Pricing', ['shop-delivery', 'delivery-time', 'pricing', 'extra-km', 'rain-surge', 'taxi-fare', 'free-offers']],
+      ['pricing', '💸', 'Delivery & Pricing', ['shop-delivery', 'delivery-time', 'pricing', 'extra-km', 'rain-surge', 'taxi-fare', 'free-offers', 'grocery-hours']],
       ['marketing', '📣', 'Marketing', ['coupons', 'loyalty', 'recall', 'search-misses', 'referral', 'trending', 'video-ads', 'app-videos', 'nesh-reels', 'home-popup', 'notify', 'notify-sched']],
       ['pravasi', '🌍', 'Pravasi', ['pravasi-banner', 'pravasi-airports', 'pravasi-chats', 'pravasi-design', 'abroad-popup']],
       ['settings', '⚙️', 'App Settings', ['push', 'force-update', 'login-otp', 'item-share', 'support-phone', 'support', 'deletions']],
@@ -23404,19 +23550,7 @@ function opLsTypeUi() {
   document.getElementById('op-ls-prod').style.display = prod ? 'block' : 'none';
   if (prod) opLsRenderItemSelect();
 }
-function opLsRenderItemSelect(wantKey) {
-  var sel = document.getElementById('op-ls-item'); if (!sel) return;
-  var q = ((document.getElementById('op-ls-search') || {}).value || '').trim().toLowerCase();
-  var keep = wantKey || sel.value;
-  var items = opGroceriesCatalogGroups().filter(function (g) { return (g.unit || 'piece') === 'piece' && (!q || (g.name || '').toLowerCase().indexOf(q) >= 0); })
-    .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
-  sel.innerHTML = '';
-  var none = document.createElement('option'); none.value = ''; none.textContent = items.length ? '— Pick the free item —' : 'No matching piece items in the Groceries catalog'; sel.appendChild(none);
-  items.slice(0, 300).forEach(function (g) {
-    var o = document.createElement('option'); o.value = opNeshItemKey(g); o.dataset.name = g.name; o.textContent = g.name;
-    if (o.value === keep) o.selected = true; sel.appendChild(o);
-  });
-}
+function opLsRenderItemSelect(wantKey) { opItemPicker('op-ls-item', 'op-ls-search', wantKey); }
 function opLsLoad() {
   var fb = window.fb; if (!fb) return;
   fb.get(fb.ref(fb.db, 'app_config/loyaltyStore')).then(function (snap) {
