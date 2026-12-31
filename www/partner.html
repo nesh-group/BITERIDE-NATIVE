@@ -4368,6 +4368,9 @@ async function opPgSend(method) {
         <div style="margin-bottom:10px;"><select id="op-fo-item" style="max-width:100%;background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;"></select></div>
         <div class="op-search-box" style="margin-bottom:10px;">
           <input type="number" id="op-fo-qty" placeholder="Free quantity" min="1" step="1" value="1">
+        <input type="number" id="op-fo-stock" min="1" placeholder="Stock for this item (blank = no limit)" style="width:100%;padding:8px;margin:6px 0;">
+        <button type="button" class="op-btn" onclick="opFoAddItem()">➕ Add item to this offer (up to 10)</button>
+        <div id="op-fo-draft"></div>
         </div>
         <div style="margin-bottom:10px;">
           <select id="op-fo-dur" style="background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;">
@@ -11889,6 +11892,24 @@ function opLoadAllForSection() {
   opZoneSel = '__all__';
   try { opFillLoadZoneSelect(); opSyncPartnerLoad(); } catch (e) {}
 }
+/* NESH Store screens cover every zone, so they need all shops + groceries menus. */
+const OP_STORE_SECTIONS = ['groceries-catalog', 'nesh-item-order', 'nesh-sections', 'nesh-categories', 'free-offers', 'loyalty-store'];
+function opLoadStoreForSection() {
+  if (opZoneSel !== '__store__') {
+    if (opZoneBeforeAll === null) opZoneBeforeAll = opZoneSel;
+    opZoneSel = '__store__';
+    try { opFillLoadZoneSelect(); opSyncPartnerLoad(); } catch (e) {}
+  }
+  opEnsureStoreMenus();
+}
+function opEnsureStoreMenus() {
+  opEnsureMenus((opAllPartners || []).filter(p => p.businessType === 'groceries').map(p => p._id));
+}
+function opStoreReady() {
+  if (opZoneSel !== '__store__') return true;
+  return opShopIndex !== null && Object.keys(opShopIndex).every(id => opShopReady.has(id) &&
+    ((opShopData[id] || {}).businessType !== 'groceries' || opFullShops.has(id) || opMenuLoaded.has(id)));
+}
 function opRestoreZoneLoad() {
   if (opZoneBeforeAll === null) return;
   opZoneSel = opZoneBeforeAll; opZoneBeforeAll = null;
@@ -11981,8 +12002,10 @@ async function opPrDeleteShown() {
 }
 
 function opOpenSection(name) {
-  if (['orders'].indexOf(name) >= 0) opLoadAllForSection(); else opRestoreZoneLoad();
-  if (OP_MENU_SECTIONS.indexOf(name) >= 0) { try { opEnsureZoneMenus(); } catch (e) {} }
+  if (['orders'].indexOf(name) >= 0) opLoadAllForSection();
+  else if (OP_STORE_SECTIONS.indexOf(name) >= 0) opLoadStoreForSection();
+  else opRestoreZoneLoad();
+  if (opZoneSel !== '__store__' && OP_MENU_SECTIONS.indexOf(name) >= 0) { try { opEnsureZoneMenus(); } catch (e) {} }
   document.querySelectorAll('#operator-container .op-section').forEach(s => s.classList.remove('active'));
   document.getElementById('op-section-' + name).classList.add('active');
   if (name === 'push') opUpdateAppCodeSizeLabel();
@@ -15219,6 +15242,7 @@ function opTrendClear(shopId, itemKey, z) {
 let opFoOffers = [];
 function opFoLoad() {
   const { db, ref, get } = window.fb;
+  get(ref(db, 'freeItemClaims')).then(s => { opFoUsed = s.val() || {}; opFoRenderList(); }).catch(() => {});
   get(ref(db, 'app_config/freeItemOffers')).then(snap => {
     const v = snap.val() || {};
     opFoOffers = Object.keys(v).map(k => Object.assign({ id: k }, v[k])).sort((a, b) => (Number(a.minAmount) || 0) - (Number(b.minAmount) || 0));
@@ -15242,6 +15266,11 @@ function opFoRenderList() {
     tg.onclick = () => opFoToggle(o.id, off);
     const del = document.createElement('button'); del.type = 'button'; del.className = 'op-btn op-btn-danger'; del.style.margin = '0'; del.textContent = 'Delete';
     del.onclick = () => opFoDelete(o.id);
+    if (o.items) {
+      const info = document.createElement('div'); info.style.cssText = 'width:100%;font-size:.8rem;color:#475569;';
+      info.textContent = Object.values(o.items).map((x, i) => x.itemName + ': ' + ((opFoUsed[o.id] || {})[i] || 0) + ' given' + (x.stock ? ' of ' + x.stock : '')).join(' · ');
+      row.appendChild(info);
+    }
     row.appendChild(tg); row.appendChild(del); box.appendChild(row);
   });
 }
@@ -15299,13 +15328,38 @@ function opItemPicker(selId, searchId, wantKey) {
   list.scrollTop = oldTop;
 }
 function opFoRenderItemSelect() { opItemPicker('op-fo-item', 'op-fo-search'); }
+let opFoDraft = [], opFoUsed = {};
+function opFoCurrent() {
+  const sel = document.getElementById('op-fo-item');
+  if (!sel.value) return null;
+  return { itemKey: sel.value, itemName: sel.options[sel.selectedIndex].dataset.name || sel.value,
+    qty: Math.max(1, Math.floor(Number(document.getElementById('op-fo-qty').value) || 1)),
+    stock: Math.max(0, Math.floor(Number(document.getElementById('op-fo-stock').value) || 0)) };
+}
+function opFoAddItem() {
+  const st = document.getElementById('op-fo-status'), x = opFoCurrent();
+  if (!x) { st.textContent = 'Pick the free item.'; return; }
+  if (x.stock && x.stock < x.qty) { st.textContent = 'Stock must be at least the quantity.'; return; }
+  if (opFoDraft.some(d => d.itemKey === x.itemKey)) { st.textContent = 'That item is already added.'; return; }
+  if (opFoDraft.length >= 10) { st.textContent = 'Maximum 10 items.'; return; }
+  opFoDraft.push(x); st.textContent = ''; document.getElementById('op-fo-stock').value = ''; opFoDraftPaint();
+}
+function opFoDraftPaint() {
+  const box = document.getElementById('op-fo-draft'); box.innerHTML = '';
+  opFoDraft.forEach((d, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'op-btn';
+    b.textContent = d.itemName + ' × ' + d.qty + ' · stock ' + (d.stock || 'no limit') + '  ✕';
+    b.onclick = () => { opFoDraft.splice(i, 1); opFoDraftPaint(); };
+    box.appendChild(b);
+  });
+}
 function opFoSave() {
   const st = document.getElementById('op-fo-status');
   const amount = parseFloat(document.getElementById('op-fo-amount').value);
   const sel = document.getElementById('op-fo-item');
   const qty = Math.max(1, Math.floor(parseFloat(document.getElementById('op-fo-qty').value) || 1));
   if (!(amount > 0)) { st.textContent = 'Enter the items total needed (₹).'; return; }
-  if (!sel.value) { st.textContent = 'Pick the free item.'; return; }
+  if (!opFoDraft.length && !opFoCurrent()) { st.textContent = 'Pick the free item.'; return; }
   const hours = parseFloat(document.getElementById('op-fo-dur').value) || 0;
   const untilV = document.getElementById('op-fo-until').value, untilMs = untilV ? new Date(untilV).getTime() : 0;
   if (untilV && !(untilMs > Date.now())) { st.textContent = 'The end date & time must be in the future.'; return; }
@@ -15313,9 +15367,10 @@ function opFoSave() {
   const dailyFrom = document.getElementById('op-fo-from').value, dailyTo = document.getElementById('op-fo-to').value;
   if (!dailyFrom !== !dailyTo || (dailyFrom && dailyFrom === dailyTo)) { st.textContent = 'Set two different times, or leave both empty.'; return; }
   const { db, ref, push, set } = window.fb;
-  const name = sel.options[sel.selectedIndex].dataset.name || sel.value;
-  set(push(ref(db, 'app_config/freeItemOffers')), { minAmount: amount, itemKey: sel.value, itemName: name, qty, dailyFrom, dailyTo, on: true, expiresAt: expAt, ts: Date.now() })
-    .then(() => { st.textContent = 'Saved — customers get "' + name + '" free when their items total reaches ₹' + amount + '.'; document.getElementById('op-fo-amount').value = ''; document.getElementById('op-fo-until').value = ''; document.getElementById('op-fo-from').value = ''; document.getElementById('op-fo-to').value = ''; opFoLoad(); })
+  const items = opFoDraft.length ? opFoDraft.slice() : [opFoCurrent()];
+  const name = items.map(x => x.itemName).join(' / ');
+  set(push(ref(db, 'app_config/freeItemOffers')), { minAmount: amount, itemKey: items[0].itemKey, itemName: name, qty: items[0].qty, ...(items.length > 1 || items[0].stock ? { items } : {}), dailyFrom, dailyTo, on: true, expiresAt: expAt, ts: Date.now() })
+    .then(() => { opFoDraft = []; opFoDraftPaint(); st.textContent = 'Saved — customers get "' + name + '" free when their items total reaches ₹' + amount + '.'; document.getElementById('op-fo-amount').value = ''; document.getElementById('op-fo-until').value = ''; document.getElementById('op-fo-from').value = ''; document.getElementById('op-fo-to').value = ''; opFoLoad(); })
     .catch(err => { st.textContent = 'Error: ' + err.message; });
 }
 function opFoToggle(id, turnOn) {
@@ -15441,7 +15496,7 @@ function opListenPartners() {
     opShopIndex = snap.val() || {};
     try { opHealShopIndex(opAllPartners); } catch (e) {}
     try { opHealIndexShallow(); } catch (e) {}
-    try { if (opZoneSel === '__none__') opSyncPartnerLoad(); } catch (e) {}
+    try { if (opZoneSel === '__none__' || opZoneSel === '__store__') opSyncPartnerLoad(); } catch (e) {}
     try { if (opZoneSel === '__all__' && !opFullUnsub) opSyncPartnerLoad(); } catch (e) {}
   }, () => { opShopIndexFailed = true; });
   opFillLoadZoneSelect();
@@ -15463,7 +15518,8 @@ function opFillLoadZoneSelect() {
   sel.innerHTML = '<option value="">— Select a zone to load shops —</option>' +
     (opShopZones || []).map(z => `<option value="${z._id}">${escapeHtml(z.name || z._id)}</option>`).join('') +
     '<option value="__none__">Shops in no zone (new / pending)</option>' +
-    '<option value="__all__">ALL shops (full load - heavy)</option>';
+    '<option value="__all__">ALL shops (full load - heavy)</option>' +
+    (opZoneSel === '__store__' ? '<option value="__store__">NESH Store (all shops)</option>' : '');
   sel.value = cur;
   if (sel.value !== cur) sel.value = '';
 }
@@ -15472,7 +15528,9 @@ function opWantedShopIds() {
   const want = new Set();
   const zones = opShopZones || [];
   const inZone = z => Object.keys(z.shopIds || {}).filter(k => z.shopIds[k]);
-  if (opZoneSel === '__none__') {
+  if (opZoneSel === '__store__') {
+    Object.keys(opShopIndex || {}).forEach(id => want.add(id));
+  } else if (opZoneSel === '__none__') {
     const used = new Set(); zones.forEach(z => inZone(z).forEach(id => used.add(id)));
     Object.keys(opShopIndex || {}).forEach(id => { if (!used.has(id)) want.add(id); });
   } else if (opZoneSel) {
@@ -15778,7 +15836,7 @@ function opSyncPartnerLoad() {
   }
   const hadFull = !!opFullUnsub;
   if (opFullUnsub) { try { opFullUnsub(); } catch (e) {} opFullUnsub = null; }
-  if (opShopIndex === null && opZoneSel === '__none__') return;   // shop index not here yet - called again when it arrives
+  if (opShopIndex === null && (opZoneSel === '__none__' || opZoneSel === '__store__')) return;   // shop index not here yet - called again when it arrives
   const want = opWantedShopIds();
   let changed = hadFull;
   Object.keys(opShopSubs).forEach(id => {
@@ -15795,6 +15853,7 @@ function opApplyPartners(list, full) {
   const { db, ref, update } = window.fb;
   {
     opAllPartners = list;
+    if (opZoneSel === '__store__') opEnsureStoreMenus();
     if (full) { try { opHealShopIndex(list); } catch (e) {} }
     // Keep an open "assign groceries order" screen in sync when a shop marks
     // an item unavailable/available (skipped while an assignment is running).
@@ -17101,7 +17160,7 @@ async function opNeshCatImport(e) {
     const nameKey = find('name'), unitKey = find('unit'), catKey = find('category');
     if (!nameKey || !catKey) { alert('The file needs "Name" and "Category" columns.'); return; }
     const groups = opGroceriesCatalogGroups();
-    if (!groups.length) { alert('Items are still loading. Try again in a moment.'); return; }
+    if (!groups.length || !opStoreReady()) { alert('Items are still loading. Try again in a moment.'); return; }
     const byName = {};
     groups.forEach(g => { const n = (g.name || '').trim().toLowerCase(); (byName[n] = byName[n] || []).push(g); });
     // Older tab names are treated as the same category, so they are renamed, not duplicated
@@ -17240,7 +17299,7 @@ async function opSaveCategoryEditor() {
     say('A category with this name already exists.'); return;
   }
   const valid = new Set(opGroceriesCatalogGroups().map(opNeshItemKey));
-  if (!valid.size) { say('Items are still loading — try again in a moment.'); return; }
+  if (!valid.size || !opStoreReady()) { say('Items are still loading — try again in a moment.'); return; }
   const keys = [];
   opCatPickSet.forEach(k => { if (valid.has(k)) keys.push(k); });
   if (!keys.length) { say('Select at least one item.'); return; }
