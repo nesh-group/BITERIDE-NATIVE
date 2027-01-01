@@ -2982,6 +2982,10 @@ html.session-boot #shop-loader{display:flex}
       <button type="button" class="op-btn op-btn-push" onclick="opOpenCategoryEditor(null)">➕ New category</button>
       <input type="file" id="op-neshcat-import-input" accept=".xlsx,.xls,.csv" style="display:none;" onchange="opNeshCatImport(event)" />
       <button type="button" class="op-btn op-btn-push" onclick="document.getElementById('op-neshcat-import-input').click()">📥 Import NESH Store categories (Excel)</button>
+      <input type="file" id="op-cat-bulk-input" accept="image/*" multiple style="display:none;" onchange="opCatBulkPhotos(this)">
+      <button type="button" class="op-btn op-btn-push" onclick="document.getElementById('op-cat-bulk-input').click()">📷 Bulk category photos</button>
+      <p class="op-note">Name each photo file the same as the category, e.g. Rice.jpg or Powders &amp; Masala.jpg.</p>
+      <p class="op-note" id="op-cat-bulk-status" style="display:none;"></p>
       <div id="op-cat-list"></div>
     </div>
   </div>
@@ -17108,6 +17112,30 @@ function opCatPhotoPicked(input) {
   };
   r.readAsDataURL(f);
 }
+
+window.opCatBulkPhotos = async function (input) {
+  const files = Array.from(input.files || []); input.value = '';
+  if (!files.length) return;
+  const st = document.getElementById('op-cat-bulk-status'); st.style.display = 'block';
+  if (!opNeshCategories.length) { st.textContent = 'No categories yet.'; return; }
+  const key = t => String(t || '').normalize('NFC').toLowerCase().replace(/&|\band\b/g, '').replace(/[\s_\-]+/g, '');
+  const { db, ref, update } = window.fb;
+  let done = 0; const missed = [], failed = [];
+  for (const f of files) {
+    const c = opNeshCategories.find(x => key(x.name) === key(f.name.replace(/\.[^.]+$/, '')));
+    if (!c) { missed.push(f.name); continue; }
+    st.textContent = 'Uploading ' + f.name + '…';
+    try {
+      const im = await createImageBitmap(f), S = 160, cv = document.createElement('canvas'); cv.width = S; cv.height = S;
+      const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, S, S);
+      const m = Math.min(im.width, im.height);
+      cx.drawImage(im, (im.width - m) / 2, (im.height - m) / 2, m, m, 0, 0, S, S);
+      await update(ref(db, 'app_config/neshStoreCategories/' + c.id), { image: await opPhotoToR2(cv.toDataURL('image/jpeg', 0.82)) });
+      done++;
+    } catch (e) { failed.push(f.name); }
+  }
+  st.textContent = done + ' category photo(s) saved.' + (missed.length ? ' No matching category: ' + missed.join(', ') + '.' : '') + (failed.length ? ' Failed: ' + failed.join(', ') + '.' : '');
+};
 
 function opNeshItemKey(g) { return (g.name || '').trim().toLowerCase() + '|' + (g.unit || 'piece'); }
 
