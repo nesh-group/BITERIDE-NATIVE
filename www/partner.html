@@ -4368,7 +4368,7 @@ async function opPgSend(method) {
         <div style="margin-bottom:10px;"><select id="op-fo-item" style="max-width:100%;background:#f4faf5;color:#15803d;border:1px solid #cfe6d5;padding:8px;font-family:inherit;font-size:.85rem;"></select></div>
         <div class="op-search-box" style="margin-bottom:10px;">
           <input type="number" id="op-fo-qty" placeholder="Free quantity" min="1" step="1" value="1">
-        <input type="number" id="op-fo-stock" min="1" placeholder="Stock for this item (blank = no limit)" style="width:100%;padding:8px;margin:6px 0;">
+        <input type="number" id="op-fo-stock" min="0" placeholder="Stock (blank = no limit, 0 = finished)" style="width:100%;padding:8px;margin:6px 0;">
         <button type="button" class="op-btn" onclick="opFoAddItem()">➕ Add item to this offer (up to 10)</button>
         <div id="op-fo-draft"></div>
         </div>
@@ -15268,8 +15268,14 @@ function opFoRenderList() {
     del.onclick = () => opFoDelete(o.id);
     if (o.items) {
       const info = document.createElement('div'); info.style.cssText = 'width:100%;font-size:.8rem;color:#475569;';
-      info.textContent = Object.values(o.items).map((x, i) => x.itemName + ': ' + ((opFoUsed[o.id] || {})[i] || 0) + ' given' + (x.stock ? ' of ' + x.stock : '')).join(' · ');
+      info.textContent = Object.values(o.items).map((x, i) => x.itemName + ': ' + ((opFoUsed[o.id] || {})[i] || 0) + ' given' + (x.stock > 0 ? ' of ' + x.stock : x.stock < 0 ? ' (stock 0)' : '')).join(' · ');
       row.appendChild(info);
+      Object.values(o.items).forEach((x, i) => {
+        if (x.stock < 0) return;
+        const z = document.createElement('button'); z.type = 'button'; z.className = 'op-btn'; z.textContent = x.itemName + ' → stock 0';
+        z.onclick = () => update(ref(db, 'app_config/freeItemOffers/' + o.id + '/items/' + i), { stock: -1 }).then(opFoLoad).catch(err => alert('Error: ' + err.message));
+        row.appendChild(z);
+      });
     }
     row.appendChild(tg); row.appendChild(del); box.appendChild(row);
   });
@@ -15334,12 +15340,12 @@ function opFoCurrent() {
   if (!sel.value) return null;
   return { itemKey: sel.value, itemName: sel.options[sel.selectedIndex].dataset.name || sel.value,
     qty: Math.max(1, Math.floor(Number(document.getElementById('op-fo-qty').value) || 1)),
-    stock: Math.max(0, Math.floor(Number(document.getElementById('op-fo-stock').value) || 0)) };
+    stock: document.getElementById('op-fo-stock').value.trim() === '0' ? -1 : Math.max(0, Math.floor(Number(document.getElementById('op-fo-stock').value) || 0)) };
 }
 function opFoAddItem() {
   const st = document.getElementById('op-fo-status'), x = opFoCurrent();
   if (!x) { st.textContent = 'Pick the free item.'; return; }
-  if (x.stock && x.stock < x.qty) { st.textContent = 'Stock must be at least the quantity.'; return; }
+  if (x.stock > 0 && x.stock < x.qty) { st.textContent = 'Stock must be at least the quantity.'; return; }
   if (opFoDraft.some(d => d.itemKey === x.itemKey)) { st.textContent = 'That item is already added.'; return; }
   if (opFoDraft.length >= 10) { st.textContent = 'Maximum 10 items.'; return; }
   opFoDraft.push(x); st.textContent = ''; document.getElementById('op-fo-stock').value = ''; opFoDraftPaint();
@@ -15348,7 +15354,7 @@ function opFoDraftPaint() {
   const box = document.getElementById('op-fo-draft'); box.innerHTML = '';
   opFoDraft.forEach((d, i) => {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'op-btn';
-    b.textContent = d.itemName + ' × ' + d.qty + ' · stock ' + (d.stock || 'no limit') + '  ✕';
+    b.textContent = d.itemName + ' × ' + d.qty + ' · stock ' + (d.stock < 0 ? '0' : d.stock || 'no limit') + '  ✕';
     b.onclick = () => { opFoDraft.splice(i, 1); opFoDraftPaint(); };
     box.appendChild(b);
   });
