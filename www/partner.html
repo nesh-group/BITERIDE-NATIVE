@@ -4595,6 +4595,11 @@ async function opPgSend(method) {
       <input type="text" id="op-hp-image" class="hp-f" placeholder="…or paste an image link (https://…)" oninput="opHpPreview()">
       <img id="op-hp-preview" alt="" style="display:none;max-width:100%;max-height:160px;border-radius:10px;margin-bottom:10px;">
 
+      <label class="hp-l">Offer end date &amp; time (optional): shows a countdown; the popup stops after this</label>
+      <input type="datetime-local" id="op-hp-until" class="hp-f" style="color-scheme:light;">
+
+      <label class="hp-l" style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="op-hp-rain"> 🎉 Show falling gifts animation with this popup</label>
+
       <label class="hp-l">Button text</label>
       <input type="text" id="op-hp-btn" class="hp-f" maxlength="24" placeholder="ORDER NOW">
 
@@ -13371,6 +13376,8 @@ function opLoadHomePopup() {
     document.getElementById('op-hp-target').value = c.target || 'food';
     document.getElementById('op-hp-bg').value = c.bg || 'pink';
     document.getElementById('op-hp-freq').value = c.freq || 'always';
+    document.getElementById('op-hp-rain').checked = !!c.rain;
+    document.getElementById('op-hp-until').value = c.endAt ? new Date(c.endAt - new Date(c.endAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
     opHpPreview();
     status.textContent = c.updatedAt ? ('Popup is ' + (c.on ? 'ON' : 'OFF') + ' — last saved ' + c.updatedAt + '.') : 'Not set yet — customers see no popup.';
   }).catch(err => { status.textContent = 'Error: ' + err.message; });
@@ -13381,8 +13388,12 @@ function opSaveHomePopup(on) {
   const title = document.getElementById('op-hp-title').value.trim();
   const image = document.getElementById('op-hp-image').value.trim();
   if (on && !title && !image) { status.textContent = 'Add a heading or a picture first.'; return; }
+  const untilV = document.getElementById('op-hp-until').value, endAt = untilV ? new Date(untilV).getTime() : 0;
+  if (on && untilV && !(endAt > Date.now())) { status.textContent = 'The end date & time must be in the future.'; return; }
   const data = {
     on: !!on,
+    endAt,
+    rain: document.getElementById('op-hp-rain').checked,
     title,
     line: document.getElementById('op-hp-line').value.trim(),
     chip: document.getElementById('op-hp-chip').value.trim(),
