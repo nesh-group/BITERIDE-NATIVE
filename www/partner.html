@@ -3395,6 +3395,11 @@ html.session-boot #shop-loader{display:flex}
         <span id="op-ns-image-st" class="op-note" style="margin:0;"></span>
       </div>
       <img id="op-ns-image-prev" style="display:none;max-width:140px;max-height:140px;border-radius:6px;margin:0 0 8px;border:1px solid #b7d3be;">
+      <p class="op-note" style="margin:8px 0 4px;">⏳ Countdown: days / hours / minutes (empty = no countdown)</p>
+      <div style="display:flex;gap:6px;margin-bottom:8px;"><input type="number" id="op-ns-cdd" min="0" max="7" placeholder="Days" style="flex:1;min-width:0;padding:10px;background:#fff;color:#1f2937;border:1px solid #b7d3be;"><input type="number" id="op-ns-cdh" min="0" max="23" placeholder="Hours" style="flex:1;min-width:0;padding:10px;background:#fff;color:#1f2937;border:1px solid #b7d3be;"><input type="number" id="op-ns-cd" min="0" max="59" placeholder="Minutes" style="flex:1;min-width:0;padding:10px;background:#fff;color:#1f2937;border:1px solid #b7d3be;"></div>
+      <input type="text" id="op-ns-tlabel" maxlength="14" placeholder="Text before timer (⏳)" style="width:100%;padding:10px;background:#fff;color:#1f2937;border:1px solid #b7d3be;box-sizing:border-box;margin-bottom:8px;">
+      <p class="op-note" style="margin:0 0 8px;">Timer box <input type="color" id="op-ns-bg" value="#1a1a1a" style="width:52px;height:32px;padding:0;border:0;vertical-align:middle;"> Timer text <input type="color" id="op-ns-fg" value="#f2b705" style="width:52px;height:32px;padding:0;border:0;vertical-align:middle;"> Icon <input type="color" id="op-ns-ac" value="#f2b705" style="width:52px;height:32px;padding:0;border:0;vertical-align:middle;"></p>
+      <div id="op-ns-look-prev" style="margin:0 0 12px;"></div>
       <p class="op-note" style="margin:0 0 4px;">Time (IST) for this message</p>
       <input type="time" id="op-ns-time" style="width:100%;padding:10px;background:#ffffff;color:#1f2937;border:1px solid #b7d3be;font-size:.85rem;margin-bottom:8px;box-sizing:border-box;">
       <button type="button" class="op-btn" style="width:auto;padding:8px 14px;font-size:.85rem;margin:0 0 8px;" onclick="opNsQueueAdd()">➕ Add this message to the list</button>
@@ -12362,7 +12367,7 @@ function opNsThumb(u) {
 }
 function opNsPrev(inputId, prevId) {
   const i = opNsEl(inputId), im = opNsEl(prevId); if (!i || !im) return;
-  const u = String(i.value || '').trim();
+  const u = String(i.value || '').trim(); if (inputId === 'op-ns-image') opNsLookPrev();
   if (/^https:\/\/\S{4,}$/i.test(u)) { im.src = u; im.style.display = 'block'; } else { im.removeAttribute('src'); im.style.display = 'none'; }
 }
 document.addEventListener('input', e => {
@@ -12622,12 +12627,43 @@ function opNsRepeatChanged() {
   opNsEl('op-ns-days-wrap').style.display = v === 'days' ? 'block' : 'none';
   opNsEl('op-ns-date-wrap').style.display = v === 'once' ? 'block' : 'none';
 }
+function opNsLookGet() {
+  const v = id => opNsEl(id).value.trim();
+  return { min: Math.min(10080, (Number(v('op-ns-cdd')) || 0) * 1440 + (Number(v('op-ns-cdh')) || 0) * 60 + (Number(v('op-ns-cd')) || 0)), tlabel: v('op-ns-tlabel'), pill_bg: v('op-ns-bg'), pill_fg: v('op-ns-fg'), accent: v('op-ns-ac') };
+}
+function opNsLookSet(l) {
+  l = l || {};
+  const m = Number(l.min) || 0; opNsEl('op-ns-cdd').value = Math.floor(m / 1440) || ''; opNsEl('op-ns-cdh').value = Math.floor(m % 1440 / 60) || ''; opNsEl('op-ns-cd').value = m % 60 || ''; opNsEl('op-ns-tlabel').value = l.tlabel || '';
+  opNsEl('op-ns-bg').value = l.pill_bg || '#1a1a1a'; opNsEl('op-ns-fg').value = l.pill_fg || '#f2b705'; opNsEl('op-ns-ac').value = l.accent || '#f2b705';
+  opNsLookPrev();
+}
+function opNsLookPrev() {
+  const box = opNsEl('op-ns-look-prev'); if (!box) return;
+  const e = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
+  const l = opNsLookGet(), t = e(opNsEl('op-ns-title').value || 'Title'), b = e(opNsEl('op-ns-body').value || 'Message');
+  const u = opNsEl('op-ns-image').value.trim(), img = /^https:\/\//i.test(u) ? e(u) : '';
+  const two = n => String(n).padStart(2, '0');
+  const left = (l.min >= 60 ? Math.floor(l.min / 60) + ':' + two(l.min % 60) : two(l.min)) + ':00';
+  const ed = new Date(Date.now() + l.min * 60000), end = (ed.toDateString() !== new Date().toDateString() ? ed.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + ', ' : '') + ed.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  const card = 'background:#fff;color:#111;border:1px solid #d1d5db;border-radius:16px;padding:10px;max-width:340px;font-size:13px;margin-bottom:10px;';
+  const clip = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+  box.innerHTML = '<p class="op-note" style="margin:0 0 4px;">Android (approximate)</p><div style="' + card + '">'
+    + '<div style="font-size:11px;color:#6b7280;margin-bottom:6px;"><span style="color:' + l.accent + ';">●</span> NESH · now</div>'
+    + '<div style="display:flex;gap:8px;"><img src="https://neshapp.in/icon-192.png" style="width:36px;height:36px;border-radius:50%;">'
+    + '<div style="flex:1;min-width:0;"><b style="display:block;' + clip + '">' + t + '</b><div style="' + clip + '">' + b + '</div>'
+    + (l.min ? '<span style="display:inline-block;margin-top:4px;padding:3px 10px;border-radius:99px;background:' + l.pill_bg + ';color:' + l.pill_fg + ';font-weight:700;">' + e(l.tlabel || '⏳') + ' ' + left + '</span>' : '')
+    + '</div></div>' + (img ? '<img src="' + img + '" style="width:100%;border-radius:10px;margin-top:8px;">' : '') + '</div>'
+    + '<p class="op-note" style="margin:0 0 4px;">iPhone (approximate, no live timer or colours)</p><div style="' + card + 'display:flex;gap:8px;">'
+    + '<div style="flex:1;min-width:0;"><b style="display:block;' + clip + '">' + t + '</b><div>' + b + '</div>' + (l.min ? '<div>Ends at ' + end + '</div>' : '') + '</div>'
+    + (img ? '<img src="' + img + '" style="width:44px;height:44px;object-fit:cover;border-radius:8px;">' : '') + '</div>';
+}
+document.addEventListener('input', ev => { if (ev.target && /^op-ns-(title|body|image|cd|cdd|cdh|tlabel|bg|fg|ac)$/.test(ev.target.id)) opNsLookPrev(); });
 function opNsFormReset() {
   opNsEditId = null; opNsQueue = []; opNsReplaceIds = null; opNsQueueRender();
   ['op-ns-title', 'op-ns-body', 'op-ns-image', 'op-ns-time', 'op-ns-date'].forEach(id => { opNsEl(id).value = ''; });
   opNsEl('op-ns-repeat').value = 'daily';
   document.querySelectorAll('.op-ns-day').forEach(c => { c.checked = false; });
-  opNsEl('op-ns-important').checked = false;
+  opNsEl('op-ns-important').checked = false; opNsLookSet(null);
   opNsRepeatChanged(); opNsRenderZones('all');
   opNsPrev('op-ns-image', 'op-ns-image-prev'); opNsEl('op-ns-image-st').textContent = '';
   opNsEl('op-ns-form-title').textContent = 'New timed notification';
@@ -12745,7 +12781,7 @@ async function opNsSaveSched() {
   }
   const rep = opNsEl('op-ns-repeat').value;
   const zs = opNsCurZones();
-  const p = { important: opNsEl('op-ns-important').checked, zones: zs === 'all' ? 'all' : zs.join(',') };
+  const p = { look: opNsLookGet(), important: opNsEl('op-ns-important').checked, zones: zs === 'all' ? 'all' : zs.join(',') };
   if (rep === 'once') {
     const d = opNsEl('op-ns-date').value; if (!d) return opNsStatus('Pick the date.', false);
     p.once_date = d; p.days = 'daily';
@@ -12789,7 +12825,7 @@ function opNsEdit(id) {
   opNsEl('op-ns-title').value = s.title || ''; opNsEl('op-ns-body').value = s.body || ''; opNsEl('op-ns-image').value = s.image_url || '';
   opNsEl('op-ns-time').value = s.send_time || '';
   opNsPrev('op-ns-image', 'op-ns-image-prev');
-  opNsEl('op-ns-important').checked = !!s.important;
+  opNsEl('op-ns-important').checked = !!s.important; opNsLookSet(s.look);
   const rep = s.once_date ? 'once' : (s.days && s.days !== 'daily' ? 'days' : 'daily');
   opNsEl('op-ns-repeat').value = rep; opNsRepeatChanged();
   opNsEl('op-ns-date').value = s.once_date || '';
