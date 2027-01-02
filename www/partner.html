@@ -1724,7 +1724,17 @@ html.session-boot #shop-loader{display:flex}
       <a href="./index.html" onclick="try{localStorage.removeItem('nesh_last_app');localStorage.removeItem('nesh_portal');}catch(e){}" style="display:block;text-align:center;color:var(--muted-2);font-size:13px;margin-bottom:12px;text-decoration:none;">&larr; Switch app</a>
       <button class="btn-danger" id="logout-btn">Logout</button>
     </div>
-  </section>
+  <div class="px"><div id="web-box">
+<button type="button" id="web-create" class="acc-row"><span><b>Create website</b><small>Only if you want your own shop website</small></span></button>
+<div id="web-form" hidden>
+<p>Page (HTML)</p><textarea id="web-html" rows="8" style="width:100%;box-sizing:border-box"></textarea>
+<p>Style (CSS)</p><textarea id="web-css" rows="5" style="width:100%;box-sizing:border-box"></textarea>
+<button type="button" id="web-live" class="acc-row"><span><b>Make my website live</b><small>It goes live right away</small></span></button>
+</div>
+<p id="web-msg" role="status" style="white-space:pre-line"></p>
+<a id="web-link" target="_blank" rel="noopener" hidden>Open my website</a>
+</div></div>
+</section>
 
   <style>
 #screen-account .acc-page{display:none;padding-bottom:24px}
@@ -1755,6 +1765,7 @@ html.session-boot #shop-loader{display:flex}
    ['orders','🕒','Orders and timing','Open or closed, hours, minimum order',['^#shop-avail-card','^#shop-hours-card','^#shop-minorder-card','^#shop-eta-card']],
    ['delivery','🛵','Location','Shop address and map location',['^#account-address','^#zone-nav-card','^#delivery-charges-nav-card']],
    ['offers','🎁','Offers','Shop discount',['^#shop-discount-nav-card']],
+   ['web','🌐','Website','Create your own shop website',['^#web-box']],
    ['money','💰','Money and payments','Due amount, earnings',['^#due-nav-card','^#delivery-earnings-nav-card','^#daily-earnings-nav-card','#gpay-section','#payment-pending-row','#payment-pending-list']]
   ];
   // '^' = move the whole padded block (direct child of the screen) that holds the element
@@ -1777,6 +1788,7 @@ html.session-boot #shop-loader{display:flex}
     b.innerHTML='<i>'+c[1]+'</i><span><b>'+c[2]+'</b><small>'+c[3]+'</small></span><em id="acc-n-'+c[0]+'"></em>›';
     b.onclick=function(){accOpen(c[0]); if(c[0]==='premium') $('sp-box').open=true;}; home.appendChild(b);
     if(c[0]==='premium') b.id='acc-premium-row';
+    if(c[0]==='web') { b.id='acc-web-row'; b.style.display='none'; }
     var p=document.createElement('div'); p.className='acc-page'; p.dataset.cat=c[0];
     found[n].forEach(function(el){if(el)p.appendChild(el)});
     sc.insertBefore(p,logout);
@@ -1793,6 +1805,45 @@ html.session-boot #shop-loader{display:flex}
   var due=$('due-status-badge');
   function sync(){var t=due.textContent.trim(); $('acc-n-money').textContent=/[1-9]/.test(t)?'Due '+t:''}
   new MutationObserver(sync).observe(due,{childList:true,characterData:true,subtree:true}); sync();
+})();
+</script>
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i)}, shop='';
+  var say=function(t){$('web-msg').textContent=t};
+  function reset(){ $('web-form').hidden=true; $('web-create').hidden=false; $('web-link').hidden=true; say(''); }
+  async function call(method,body){
+    var headers=await window.neshShopHeaders();
+    var id=window.fbAuth.auth.currentUser.uid.replace(/^shop_/,'');
+    if(id!==shop){ shop=id; $('web-html').value=''; $('web-css').value=''; }
+    var r=await fetch('https://api.neshapp.in/partner/site/'+encodeURIComponent(id),{method:method,headers:headers,body:body});
+    var j=await r.json().catch(function(){return {}});
+    if(!r.ok) throw new Error(j.errors?j.errors.join('\n'):j.error||'Could not reach the server. Try again');
+    return j;
+  }
+  async function status(){
+    var j=await call('GET');
+    $('web-link').hidden=!j.live; if(j.live){ $('web-link').href=j.live; $('web-link').textContent=j.live; }
+    say(j.pending?'Waiting for NESH approval':j.live?'Your website is live':'');
+  }
+  $('web-create').onclick=async function(){
+    say('Checking...');
+    try{
+      await status();
+      $('web-create').hidden=true; $('web-form').hidden=false;
+      if(!$('web-html').value){
+        $('web-html').value='<main>\n  <h1>'+$('home-rest-name').textContent.replace(/[<>&]/g,'')+'</h1>\n  <p>Welcome to our shop.</p>\n</main>';
+        $('web-css').value='body { font-family: sans-serif; text-align: center; padding: 24px; }';
+      }
+    }catch(e){say(e.message)}
+  };
+  $('web-live').onclick=async function(){
+    var b=this; b.disabled=true; say('Sending...');
+    try{ await call('POST',JSON.stringify({html:$('web-html').value,css:$('web-css').value})); await status(); }
+    catch(e){say(e.message)}
+    b.disabled=false;
+  };
+  document.addEventListener('click',function(e){ if(e.target.closest('#logout-btn')){ reset(); shop=''; } },true);
 })();
 </script>
 
@@ -6706,6 +6757,7 @@ function logInRestaurant(id, data) {
   document.getElementById('account-address').value = data.address || "";
   document.getElementById('account-location').value = data.location || "";
   updateLocationBadge(data.location || "");
+  document.getElementById('acc-web-row').style.display = data.businessType === 'online_shop' ? '' : 'none';
   document.getElementById('account-type-badge').textContent = data.businessType === 'groceries' ? 'Groceries' : data.businessType === 'online_shop' ? 'Other Shop' : 'Hotel';
   document.getElementById('account-details-title').textContent = bizNoun(data.businessType) + ' details';
   if (typeof updatePopularSub === 'function') updatePopularSub();
@@ -7959,6 +8011,21 @@ async function opHandleNotifyImageUpload(e) {
 }
 
 async function uploadPhotoToCloudinary(blob) {
+  // Other Shop: upload through the Oracle server (no Worker request). If that fails, the Worker below is used.
+  if (state && state.restId && state.restaurant && state.restaurant.businessType === 'online_shop' && window.fbAuth && window.fbAuth.auth.currentUser
+      && window.fbAuth.auth.currentUser.uid === 'shop_' + state.restId) {
+    try {
+      const h = await window.neshShopHeaders();
+      h['Content-Type'] = blob.type || 'image/jpeg';
+      const r = await fetch('https://api.neshapp.in/photos/upload?shopId=' + encodeURIComponent(state.restId), { method: 'POST', headers: h, body: blob });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.url) {
+        try { const host = new URL(j.url).host; window.__neshR2Host = host; localStorage.setItem('nesh_r2_host', host); } catch (e) {}
+        return j.url;
+      }
+      console.warn('server upload failed', r.status);
+    } catch (e) { console.warn('server upload failed', e); }
+  }
   // New: Cloudflare R2 via the upload Worker (when configured). Name kept so every caller works unchanged.
   if (window.NESH_UPLOAD_ENDPOINT) {
     const fd = new FormData();
@@ -7969,6 +8036,8 @@ async function uploadPhotoToCloudinary(blob) {
     const j = await r.json();
     if (!j.url) throw new Error('Upload failed: no url');
     try { const h = new URL(j.url).host; window.__neshR2Host = h; localStorage.setItem('nesh_r2_host', h); } catch (e) {}   // lets us tell our own R2 photos from other links later
+    // storage count per shop (Oracle server). Never blocks or fails the upload.
+    try { window.neshShopHeaders().then(h => fetch('https://api.neshapp.in/shop-uploads', { method: 'POST', headers: h, body: JSON.stringify({ url: j.url }), keepalive: true })).catch(() => {}); } catch (e) {}
     return j.url;
   }
   const formData = new FormData();
@@ -25252,6 +25321,90 @@ document.addEventListener('DOMContentLoaded', function () {
     if (Date.now() - armed > 4000) { armed = Date.now(); return say('Tap Remove again to confirm'); }
     armed = 0; change('DELETE', null, 'Design removed');
   };
+})();
+</script>
+<script>
+(function(){
+  var btn=document.createElement('button'), box=document.createElement('div'), orders={}, shop='';
+  btn.type='button'; btn.hidden=true; btn.style.cssText='position:fixed;right:12px;bottom:90px;z-index:9998;border:0;border-radius:24px;padding:12px 16px;background:#F2B705;color:#0B2545;font-weight:800';
+  box.hidden=true; box.style.cssText='position:fixed;inset:0;z-index:9999;overflow:auto;background:#fff;color:#111;padding:calc(16px + env(safe-area-inset-top,0px)) 16px 40px';
+  document.body.append(btn,box);
+  function el(tag,text,fn){var e=document.createElement(tag);e.textContent=text;if(fn){e.onclick=fn;e.style.cssText='margin:4px 8px 4px 0;padding:10px 14px'}return e}
+  async function call(body){
+    var h=await window.neshShopHeaders(), id=window.fbAuth.auth.currentUser.uid.replace(/^shop_/,''); shop=id;
+    if(body) h=Object.assign({},h,{'Content-Type':'application/json'});
+    var r=await fetch('https://api.neshapp.in/partner/site/'+encodeURIComponent(id)+'/orders',{method:body?'POST':'GET',headers:h,body:body,cache:'no-store'});
+    if(!r.ok) throw new Error(r.status); return r.json();
+  }
+  function draw(){
+    var n=Object.values(orders).filter(function(o){return o.status==='pending'}).length;
+    btn.textContent='🛒 Website orders'+(n?' ('+n+' new)':'');
+    box.textContent=''; box.append(el('button','✕ Close',function(){box.hidden=true}),el('h2','Website orders'));
+    Object.entries(orders).forEach(function(x){
+      var id=x[0], o=x[1], d=el('div',''); d.style.cssText='border:1px solid #ddd;border-radius:12px;padding:12px;margin:10px 0';
+      d.append(el('b',o.orderNumber+' · '+o.status+' · ₹'+o.total), el('p',o.customerName+' · '+o.customerPhone), el('p',o.customerAddress||''),
+        el('p',o.items.map(function(i){return i.qty+' × '+i.name}).join(', ')), el('small',new Date(o.createdAt).toLocaleString()), el('br',''));
+      var set=function(s){return async function(){try{await call(JSON.stringify({id:id,status:s}))}catch(e){alert('Not saved. Try again')} load()}};
+      if(o.status==='pending') d.append(el('button','Accept',set('accepted')),el('button','Reject',set('rejected')));
+      if(o.status==='accepted') d.append(el('button','Delivered',set('delivered')));
+      box.append(d);
+    });
+  }
+  async function load(){
+    if(document.hidden) return;
+    try{ orders=await call(); btn.hidden=false; draw(); }
+    catch(e){ if(!window.fbAuth||!window.fbAuth.auth.currentUser||shop!==window.fbAuth.auth.currentUser.uid.replace(/^shop_/,'')){btn.hidden=true;box.hidden=true;orders={}} }
+  }
+  btn.onclick=function(){box.hidden=false;load()};
+  setInterval(load,30000); setTimeout(load,5000);
+})();
+</script>
+<script>
+/* Create website: pick .html / .css files instead of pasting */
+(function(){
+  var form=document.getElementById('web-form'); if(!form) return;
+  var box=document.createElement('div');
+  [['HTML file upload','.html,.htm,text/html','web-html'],['CSS file upload','.css,text/css','web-css']].forEach(function(c){
+    var label=document.createElement('label'), input=document.createElement('input');
+    label.textContent='📁 '+c[0]; label.style.cssText='display:block;margin:8px 0;padding:12px;border:1px dashed #888;border-radius:12px;font-weight:700';
+    input.type='file'; input.accept=c[1]; input.style.cssText='display:block;margin-top:6px';
+    input.onchange=async function(){
+      var f=input.files[0], msg=document.getElementById('web-msg'); if(!f) return;
+      if(f.size>200000){ msg.textContent='File is too big (max 200 KB)'; return; }
+      var t=await f.text();
+      if(c[2]==='web-html'){
+        var doc=new DOMParser().parseFromString(t,'text/html');
+        var css=Array.prototype.map.call(doc.querySelectorAll('style'),function(x){var v=x.textContent;x.remove();return v}).join('\n');
+        if(css) document.getElementById('web-css').value=css;
+        t=doc.body.innerHTML.trim();
+      }
+      document.getElementById(c[2]).value=t; msg.textContent=f.name+' added. Now tap Make my website live';
+    };
+    label.appendChild(input); box.appendChild(label);
+  });
+  form.insertBefore(box,form.firstChild);
+})();
+</script>
+<script>
+/* Create website: starter template + text to give an AI */
+(function(){
+  var form=document.getElementById('web-form'); if(!form) return;
+  function name(){ return (document.getElementById('home-rest-name').textContent||'My Shop').replace(/[<>&]/g,'').trim(); }
+  function say(t){ document.getElementById('web-msg').textContent=t; }
+  function button(text,fn){ var b=document.createElement('button'); b.type='button'; b.textContent=text; b.style.cssText='display:block;width:100%;margin:8px 0;padding:12px;border:0;border-radius:12px;background:#F2B705;color:#0B2545;font-weight:800'; b.onclick=fn; return b; }
+  var box=document.createElement('div');
+  box.appendChild(button('🎨 Use ready template',function(){
+    var h=document.getElementById('web-html'), c=document.getElementById('web-css');
+    h.value='<header>\n  <h1>'+name()+'</h1>\n  <p>Quality you can trust</p>\n  <nav><a href="#about">About</a> <a href="#offers">Offers</a> <a href="#contact">Contact</a> <a href="#nesh-login">Login</a></nav>\n</header>\n<section id="about">\n  <h2>About us</h2>\n  <p>Write about your shop here.</p>\n</section>\n<section id="offers">\n  <h2>Offers</h2>\n  <p>Write your offers here.</p>\n</section>\n<div class="nesh-menu"></div>\n<section id="contact">\n  <h2>Contact</h2>\n  <p>Address and phone number.</p>\n</section>';
+    c.value='body { margin: 0; font-family: sans-serif; background: #f7f7f7; color: #222; }\nheader { background: #0B2545; color: #ffffff; text-align: center; padding: 40px 16px; }\nnav a { color: #F2B705; margin: 0 8px; font-weight: bold; }\nsection { background: #ffffff; margin: 12px; padding: 20px; border-radius: 12px; }';
+    say('Template added. Change the words, then tap Make my website live');
+  }));
+  box.appendChild(button('🤖 Copy text for AI',async function(){
+    var t='Build a website for my shop in my own style.\nShop name: '+name()+'\nWhat we sell: [write here]\nColours and style: [write here]\nAbout us, address, phone: [write here]\n\nGive two separate files: an HTML file (body content only) and a CSS file.\nRules:\n- HTML and CSS only. No script, no on... attributes, no iframe, form or input.\n- No external CSS, fonts or libraries. Only https images that I give you.\n- One page. Use sections with id and link to them with #id. Mobile first.\n- Put <a href="#nesh-login">Login</a> where the login button should be, and an empty <div class="nesh-menu"></div> where products should appear.\n- Do not make your own login, products, cart or order buttons.';
+    try{ await navigator.clipboard.writeText(t); say('Copied. Paste it in Claude or another AI and fill the [ ] parts'); }
+    catch(e){ window.prompt('Copy this text',t); }
+  }));
+  form.insertBefore(box,form.firstChild);
 })();
 </script>
 </body>
