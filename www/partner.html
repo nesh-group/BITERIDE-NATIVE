@@ -1465,7 +1465,7 @@ html.session-boot #shop-loader{display:flex}
         <button class="rest-id-copy-btn" id="rest-id-copy-btn" type="button">Copy</button>
       </div>
 
-      <div class="px" id="shop-link-card" style="margin-top:14px;margin-bottom:4px;">
+      <div class="px" id="shop-link-card" style="display:none;margin-top:14px;margin-bottom:4px;">
         <div style="background:#0B2545;color:#fff;border-radius:16px;padding:16px;">
           <p style="margin:0;font-weight:800;font-size:16px;">🔗 Your shop link</p>
           <p style="margin:4px 0 10px;font-size:12px;opacity:.75;">Send it to customers. It opens your menu directly.</p>
@@ -1725,13 +1725,13 @@ html.session-boot #shop-loader{display:flex}
       <button class="btn-danger" id="logout-btn">Logout</button>
     </div>
   <div class="px"><div id="web-box">
-<button type="button" id="web-create" class="acc-row"><span><b>Create website</b><small>Only if you want your own shop website</small></span></button>
+<button type="button" id="web-create" class="acc-row"><span><b>Upload website</b><small>HTML and CSS files, or a ready template</small></span></button>
 <div id="web-form" hidden>
 <p>Page (HTML)</p><textarea id="web-html" rows="8" style="width:100%;box-sizing:border-box"></textarea>
 <p>Style (CSS)</p><textarea id="web-css" rows="5" style="width:100%;box-sizing:border-box"></textarea>
 <button type="button" id="web-live" class="acc-row"><span><b>Make my website live</b><small>It goes live right away</small></span></button>
 </div>
-<p id="web-msg" role="status" style="white-space:pre-line"></p>
+<p id="web-msg" role="status" style="white-space:pre-line;color:#fff"></p>
 <a id="web-link" target="_blank" rel="noopener" hidden>Open my website</a>
 </div></div>
 </section>
@@ -1760,12 +1760,12 @@ html.session-boot #shop-loader{display:flex}
   var sc=document.getElementById('screen-account'), $=function(id){return document.getElementById(id)};
   var cats=[
    ['shop','🏪','Shop profile','Photos, phone number',['#rest-photo-upload-wrap','^#banner-photo-upload-wrap','#banner-photo-upload-wrap','^#banner-photo-remove-btn','^#shop-phone-card','^#rest-id-box']],
+   ['web','🌐','Website','Create your own shop website',['^#web-box']],
    ['pay','🏦','Payment option','Name, phone number, UPI ID',['^#po-box']],
    ['premium','👑','Premium','Shop page design, your domain, online payment',['^#sp-box','^#pg-box']],
    ['orders','🕒','Orders and timing','Open or closed, hours, minimum order',['^#shop-avail-card','^#shop-hours-card','^#shop-minorder-card','^#shop-eta-card']],
    ['delivery','🛵','Location','Shop address and map location',['^#account-address','^#zone-nav-card','^#delivery-charges-nav-card']],
    ['offers','🎁','Offers','Shop discount',['^#shop-discount-nav-card']],
-   ['web','🌐','Website','Create your own shop website',['^#web-box']],
    ['money','💰','Money and payments','Due amount, earnings',['^#due-nav-card','^#delivery-earnings-nav-card','^#daily-earnings-nav-card','#gpay-section','#payment-pending-row','#payment-pending-list']]
   ];
   // '^' = move the whole padded block (direct child of the screen) that holds the element
@@ -6392,6 +6392,7 @@ async function init() {
     // Without this, the old listeners stay alive in the background and, if
     // a different shop logs in afterwards on the same device, their order
     // data ends up mixed with the new shop's.
+    try { await window.fbAuth.signOut(window.fbAuth.auth); } catch (e) {}
     location.reload();
   });
 
@@ -7903,6 +7904,9 @@ function buildShopLink(id) {
   return shopDomains[id] ? "https://" + shopDomains[id] : "https://neshapp.in/" + encodeURIComponent(id);
 }
 function renderShopLink(id) {
+  // shop link card is turned off for every shop
+  const card = document.getElementById('shop-link-card');
+  if (card) card.style.display = 'none';
   const el = document.getElementById('shop-link-value');
   if (!el) return;
   el.textContent = id ? buildShopLink(id) : "—";
@@ -8011,6 +8015,18 @@ async function opHandleNotifyImageUpload(e) {
 }
 
 async function uploadPhotoToCloudinary(blob) {
+  // Shop's own storage, if connected. A failure there is shown, never silently sent elsewhere.
+  if (state && state.restId && state.restaurant && state.restaurant.businessType === 'online_shop' && window.fbAuth && window.fbAuth.auth.currentUser
+      && window.fbAuth.auth.currentUser.uid === 'shop_' + state.restId) {
+    let r = null;
+    try {
+      const sh = await window.neshShopHeaders();
+      sh['Content-Type'] = blob.type || 'image/jpeg';
+      r = await fetch('https://api.neshapp.in/partner/site/' + encodeURIComponent(state.restId) + '/storage/photo', { method: 'POST', headers: sh, body: blob });
+    } catch (e) { console.warn('own storage check failed', e); }
+    if (r && r.ok) return (await r.json()).url;
+    if (r && r.status === 502) throw new Error((await r.json()).error || 'Your storage refused the photo');
+  }
   // Other Shop: upload through the Oracle server (no Worker request). If that fails, the Worker below is used.
   if (state && state.restId && state.restaurant && state.restaurant.businessType === 'online_shop' && window.fbAuth && window.fbAuth.auth.currentUser
       && window.fbAuth.auth.currentUser.uid === 'shop_' + state.restId) {
@@ -8453,6 +8469,14 @@ async function doRegister() {
       if (!(await r.json()).ok) throw new Error('attach');
       record.recoveryEmailSet = true; window.fb.update(ref(db, 'restaurants/' + username), { recoveryEmailSet: true }).catch(() => {});
     } catch (e) { alert('Account created, but the recovery email was not saved. Add it later from "Forgot password".'); }
+    // switch the sign-in to the new shop (the previous shop's sign-in must not stay)
+    try {
+      const fa = window.fbAuth;
+      await fa.signOut(fa.auth);
+      const r = await fetch(NESH_API + '/v1/auth/shop/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: username, password }) });
+      const j = await r.json();
+      if (j.token) await fa.signInWithCustomToken(fa.auth, j.token);
+    } catch (e) { console.warn('new shop sign-in failed', e); }
     logInRestaurant(username, record);
   } catch (e) {
     errEl.textContent = "Couldn't create account — check your connection and try again.";
@@ -25366,7 +25390,7 @@ document.addEventListener('DOMContentLoaded', function () {
   var box=document.createElement('div');
   [['HTML file upload','.html,.htm,text/html','web-html'],['CSS file upload','.css,text/css','web-css']].forEach(function(c){
     var label=document.createElement('label'), input=document.createElement('input');
-    label.textContent='📁 '+c[0]; label.style.cssText='display:block;margin:8px 0;padding:12px;border:1px dashed #888;border-radius:12px;font-weight:700';
+    label.textContent=c[0]; label.style.cssText='display:block;margin:8px 0;padding:12px;border:1px dashed #888;border-radius:12px;font-weight:700';
     input.type='file'; input.accept=c[1]; input.style.cssText='display:block;margin-top:6px';
     input.onchange=async function(){
       var f=input.files[0], msg=document.getElementById('web-msg'); if(!f) return;
@@ -25393,18 +25417,242 @@ document.addEventListener('DOMContentLoaded', function () {
   function say(t){ document.getElementById('web-msg').textContent=t; }
   function button(text,fn){ var b=document.createElement('button'); b.type='button'; b.textContent=text; b.style.cssText='display:block;width:100%;margin:8px 0;padding:12px;border:0;border-radius:12px;background:#F2B705;color:#0B2545;font-weight:800'; b.onclick=fn; return b; }
   var box=document.createElement('div');
-  box.appendChild(button('🎨 Use ready template',function(){
+  box.appendChild(button('Use ready template',function(){
     var h=document.getElementById('web-html'), c=document.getElementById('web-css');
     h.value='<header>\n  <h1>'+name()+'</h1>\n  <p>Quality you can trust</p>\n  <nav><a href="#about">About</a> <a href="#offers">Offers</a> <a href="#contact">Contact</a> <a href="#nesh-login">Login</a></nav>\n</header>\n<section id="about">\n  <h2>About us</h2>\n  <p>Write about your shop here.</p>\n</section>\n<section id="offers">\n  <h2>Offers</h2>\n  <p>Write your offers here.</p>\n</section>\n<div class="nesh-menu"></div>\n<section id="contact">\n  <h2>Contact</h2>\n  <p>Address and phone number.</p>\n</section>';
     c.value='body { margin: 0; font-family: sans-serif; background: #f7f7f7; color: #222; }\nheader { background: #0B2545; color: #ffffff; text-align: center; padding: 40px 16px; }\nnav a { color: #F2B705; margin: 0 8px; font-weight: bold; }\nsection { background: #ffffff; margin: 12px; padding: 20px; border-radius: 12px; }';
     say('Template added. Change the words, then tap Make my website live');
   }));
-  box.appendChild(button('🤖 Copy text for AI',async function(){
-    var t='Build a website for my shop in my own style.\nShop name: '+name()+'\nWhat we sell: [write here]\nColours and style: [write here]\nAbout us, address, phone: [write here]\n\nGive two separate files: an HTML file (body content only) and a CSS file.\nRules:\n- HTML and CSS only. No script, no on... attributes, no iframe, form or input.\n- No external CSS, fonts or libraries. Only https images that I give you.\n- One page. Use sections with id and link to them with #id. Mobile first.\n- Put <a href="#nesh-login">Login</a> where the login button should be, and an empty <div class="nesh-menu"></div> where products should appear.\n- Do not make your own login, products, cart or order buttons.';
+  box.appendChild(button('Copy text for AI',async function(){
+    var t="Build a website for my shop. I may attach a photo or screenshot of a design I like: follow its layout, colours and style as closely as the rules allow.\n\nShop name: " + name() + "\nWhat we sell: [write here]\nColours and style (or: same as my photo): [write here]\nAbout us, address, phone: [write here]\n\nGive two separate complete files: shop.html (body content only) and shop.css. Each under 200 KB.\n\nNOT POSSIBLE on this website, never add these:\n- JavaScript, on... attributes, sliders or popups that need script\n- iframe, embedded map or video\n- form, input, search box, payment or booking\n- own login, products, prices, cart or order buttons\n- external CSS, fonts or libraries\n- images, except https links that I give you (the design photo is only for reference)\n\nMUST have:\n- <a href=\"#nesh-login\">Login</a> where the login button should be\n- one empty <div class=\"nesh-menu\"></div> where products should appear (NESH fills it)\n- one page, sections with id, links with #id, mobile first\n\nBefore the code, tell me in my language, in simple words, which parts of my photo or request are not possible and what you did instead.\n\nLater I may send a new photo or ask for changes. Then change the design, keep these rules, and give both complete files again.";
     try{ await navigator.clipboard.writeText(t); say('Copied. Paste it in Claude or another AI and fill the [ ] parts'); }
     catch(e){ window.prompt('Copy this text',t); }
   }));
   form.insertBefore(box,form.firstChild);
+})();
+</script>
+<script>
+/* Create website: progress steps + pre-upload checks */
+(function(){
+  var $=function(i){return document.getElementById(i)}, form=$('web-form'), msg=$('web-msg'), live=$('web-live');
+  if(!form||!msg||!live) return;
+  var st=document.createElement('style');
+  st.textContent='#web-steps{display:flex;margin:12px 0;color:#fff;font-size:11px;text-align:center}#web-steps div{flex:1;border-top:4px solid rgba(255,255,255,.2);padding-top:6px;opacity:.6}#web-steps .done{border-color:#1BA672;opacity:1}#web-steps .now{border-color:#F2B705;opacity:1;font-weight:800}#web-steps .bad{border-color:#E5484D;opacity:1;font-weight:800}#web-box{color:#fff}#web-box a{color:#7DB4FF}#web-box textarea{background:#fff;color:#111;border-radius:8px}#web-form label{color:#fff;background:rgba(47,128,237,.14);border-color:#2F80ED!important}#web-form input[type=file]{color:#BFD8FF;width:100%}#web-form input::file-selector-button{background:#2F80ED;color:#fff;border:0;border-radius:8px;padding:8px 14px;margin-right:10px;font-weight:700}#web-msg:not(:empty){background:rgba(242,183,5,.16);border-left:4px solid #F2B705;border-radius:8px;padding:10px 12px;color:#FFD45C!important;font-weight:600}#web-check div{display:flex;align-items:center;gap:10px;padding:3px 0}#web-check i{flex:none;width:20px;height:20px;border-radius:50%;position:relative;font:800 13px/20px sans-serif;font-style:normal;text-align:center;color:#fff}#web-check .ok{background:#2F80ED}#web-check .ok::after{content:"";position:absolute;left:7px;top:4px;width:4px;height:9px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}#web-check .no{background:#E5484D}#web-check .wa{background:#F2B705;color:#0B2545}#web-check{background:#102F57;border:1px solid #2F80ED;color:#fff;border-radius:12px;padding:12px;margin:10px 0;font-size:13px;line-height:1.8}#web-code summary{color:#fff;padding:8px 0;font-weight:700}';
+  document.head.appendChild(st);
+  var steps=document.createElement('div'); steps.id='web-steps'; form.parentNode.insertBefore(steps,form);
+  var code=document.createElement('details'); code.id='web-code'; code.innerHTML='<summary>&lt;/&gt; View / edit code</summary>';
+  ['web-html','web-css'].forEach(function(i){var t=$(i), p=t.previousElementSibling; if(p&&p.tagName==='P') code.appendChild(p); code.appendChild(t)});
+  var check=document.createElement('div'); check.id='web-check';
+  form.insertBefore(check,live); form.insertBefore(code,live);
+  var sent=false;
+  function rules(){
+    var h=$('web-html').value, c=$('web-css').value, all=h+c;
+    return [ // [text, ok, blocks upload]
+      ['HTML file added', !!h.trim(), true],
+      ['No script or on… code', !/<script|<[^>]+\son\w+\s*=/i.test(h), true],
+      ['No iframe, form or input', !/<(iframe|form|input)\b/i.test(h), true],
+      ['No outside CSS or fonts', !/<link\b|@import/i.test(all), true],
+      ['Each file under 200 KB', new Blob([h]).size<=200000 && new Blob([c]).size<=200000, true],
+      ['Products area (nesh-menu)', /nesh-menu/.test(h), false],
+      ['Login link (#nesh-login)', /#nesh-login/.test(h), false]];
+  }
+  function draw(){
+    var r=rules(), t=msg.textContent, blocked=r.some(function(x){return x[2]&&!x[1]});
+    var out=r.map(function(x){return '<div><i class="'+(x[1]?'ok">':x[2]?'no">✕':'wa">!')+'</i>'+x[0]+'</div>'}).join('');
+    if(check.dataset.v!==out){ check.dataset.v=out; check.innerHTML=out; }
+    var now=!$('web-html').value.trim()?0:blocked?1:2, bad=false;
+    if(/^Waiting/.test(t)) now=3;
+    else if(/is live/.test(t)) now=5;
+    else if(/^Sending/.test(t)) now=2;
+    else if(sent&&t&&!/Template added|Copied/.test(t)){ now=2; bad=true; }
+    var bar=['Files','Check','Upload','Review','Live'].map(function(n,i){
+      var k=i<now?'done':i===now?(bad?'bad':'now'):''; return '<div class="'+k+'">'+(i<now?'✓ ':'')+n+'</div>'}).join('');
+    if(steps.innerHTML!==bar) steps.innerHTML=bar;
+    steps.hidden=form.hidden;
+  }
+  form.addEventListener('click',function(e){
+    if(!e.target.closest('#web-live')) return;
+    var bad=rules().filter(function(x){return x[2]&&!x[1]});
+    if(bad.length){ e.stopPropagation(); msg.textContent='Fix first: '+bad.map(function(x){return x[0]}).join(', '); return; }
+    sent=true;
+  },true);
+  setInterval(draw,600);
+})();
+</script>
+<script>
+/* Create website: first-time card, 15 s building animation, activated banner */
+(function(){
+  var $=function(i){return document.getElementById(i)}, box=$('web-box'), create=$('web-create'), form=$('web-form'), msg=$('web-msg');
+  if(!box||!create||!form||!msg) return;
+  var check=create.onclick, busy=false;
+  var st=document.createElement('style');
+  st.textContent='#screen-account #web-create{display:block;text-align:center;padding:34px 18px;border:0;border-radius:20px;background:linear-gradient(135deg,#2F80ED,#6C4CE0);box-shadow:0 10px 30px rgba(47,128,237,.35)}#screen-account #web-create[hidden]{display:none}#screen-account #web-create b{font-size:21px}#screen-account #web-create small{opacity:.9;margin-top:8px}#web-box.building>#web-create,#web-box.building>#web-form,#web-box.building>#web-steps,#web-box.building>#web-msg,#web-box.building>#web-active,#web-box.building>#web-link{display:none!important}#web-build{text-align:center;padding:30px 16px;border-radius:20px;background:#102F57;border:1px solid #2F80ED}#web-build .bar{height:10px;border-radius:9px;background:rgba(255,255,255,.15);overflow:hidden;margin:18px 0 10px}#web-build .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2F80ED,#F2B705);transition:width .3s}#web-build .spin{width:46px;height:46px;margin:0 auto 14px;border-radius:50%;border:4px solid rgba(255,255,255,.2);border-top-color:#F2B705;animation:webspin 1s linear infinite}@keyframes webspin{to{transform:rotate(360deg)}}#web-active{padding:16px;border-radius:16px;margin-bottom:12px;background:linear-gradient(135deg,#0C6E4A,#1BA672);font-weight:800;font-size:17px;text-align:center}';
+  document.head.appendChild(st);
+  create.innerHTML='<span><b>Create your website</b><small>Your shop, your own website. Tap to start</small></span>';
+  var active=document.createElement('div'); active.id='web-active'; active.textContent='✓ Website activated'; active.hidden=true; box.insertBefore(active,box.firstChild);
+  var h=document.createElement('h3'); h.textContent='Upload your customised website'; form.insertBefore(h,form.firstChild);
+  function key(){ var u=window.fbAuth&&window.fbAuth.auth.currentUser; return u?'nesh_web_made_'+u.uid:''; }
+  function made(){ try{return !!localStorage.getItem(key())}catch(e){return false} }
+  function animate(){
+    return new Promise(function(done){
+      var d=document.createElement('div'); d.id='web-build';
+      d.innerHTML='<div class="spin"></div><b></b><div class="bar"><i></i></div><span></span>';
+      box.appendChild(d);
+      var start=Date.now(), names=['Setting up your space','Creating your pages','Adding your shop name','Applying the design','Almost ready'];
+      var t=setInterval(function(){
+        var p=Math.min(100,(Date.now()-start)/150);
+        d.querySelector('b').textContent=names[Math.min(4,Math.floor(p/20))];
+        d.querySelector('i').style.width=p+'%'; d.querySelector('span').textContent=Math.floor(p)+'%';
+        if(p===100){ clearInterval(t); d.remove(); done(); }
+      },200);
+    });
+  }
+  create.onclick=async function(){
+    if(busy) return; busy=true;
+    var first=!made(); if(first) box.classList.add('building');
+    await check.call(create);
+    // animate only when there is no website yet and the server allowed the shop
+    if(first && !form.hidden && !msg.textContent){ await animate(); try{localStorage.setItem(key(),'1')}catch(e){} }
+    box.classList.remove('building'); busy=false;
+  };
+  // opening the Website page: show an existing website straight away
+  var page=box.closest('.acc-page');
+  if(page) new MutationObserver(async function(){
+    if(!page.classList.contains('on')||busy||!form.hidden) return;
+    busy=true; box.classList.add('building');
+    await check.call(create);
+    if(!msg.textContent && !made()){ form.hidden=true; create.hidden=false; }
+    box.classList.remove('building'); busy=false;
+  }).observe(page,{attributes:true,attributeFilter:['class']});
+  setInterval(function(){ active.hidden=!/is live/.test(msg.textContent); },500);
+})();
+</script>
+<script>
+/* Create website: code usage, direct upload button, upload progress with % */
+(function(){
+  var $=function(i){return document.getElementById(i)}, form=$('web-form'), msg=$('web-msg'), live=$('web-live');
+  if(!form||!msg||!live) return;
+  var LIMIT=10*1024*1024;
+  var st=document.createElement('style');
+  st.textContent='#web-usage,#web-prog{background:#102F57;border:1px solid #2F80ED;border-radius:14px;padding:14px;margin:10px 0;color:#fff}.web-row{display:flex;align-items:center;gap:10px}.web-track{flex:1;height:10px;border-radius:9px;background:rgba(255,255,255,.15);overflow:hidden}.web-track i{display:block;height:100%;width:0;background:#2F80ED;transition:width .3s}.web-row b{min-width:42px;text-align:right}#web-go{display:block;width:100%;margin-top:12px;padding:13px;border:0;border-radius:12px;background:#2F80ED;color:#fff;font-weight:800}';
+  document.head.appendChild(st);
+  var u=document.createElement('div'); u.id='web-usage';
+  u.innerHTML='<h4>Usage</h4><p style="margin:6px 0;font-size:13px"></p><div class="web-row"><div class="web-track"><i></i></div><b></b></div><button type="button" id="web-go">Upload files</button>';
+  form.insertBefore(u,form.firstChild);
+  var ph=document.createElement('div'); ph.hidden=true;
+  ph.innerHTML='<p style="margin:12px 0 6px;font-size:13px"></p><div class="web-row"><div class="web-track"><i></i></div><b></b></div>';
+  u.insertBefore(ph,u.querySelector('#web-go'));
+  var asked=0;
+  async function photos(){
+    if(!u.offsetParent||Date.now()-asked<60000) return;
+    asked=Date.now();
+    try{
+      var id=window.fbAuth.auth.currentUser.uid.replace(/^shop_/,'');
+      var r=await fetch('https://api.neshapp.in/partner/site/'+encodeURIComponent(id)+'/usage',{headers:await window.neshShopHeaders(),cache:'no-store'});
+      if(!r.ok){ ph.hidden=true; return; }
+      var j=await r.json(), p=Math.min(100,j.bytes/(100*1048576)*100);
+      ph.querySelector('p').textContent='Photos ('+j.files+') · '+(j.bytes/1048576).toFixed(1)+' MB / 100 MB';
+      ph.querySelector('i').style.width=p+'%'; ph.querySelector('b').textContent=Math.ceil(p)+'%'; ph.hidden=false;
+    }catch(e){ ph.hidden=true; }
+  }
+  setInterval(photos,1000);
+  u.querySelector('#web-go').onclick=function(){ var f=form.querySelector('input[type=file]'); if(f){ f.scrollIntoView({block:'center'}); f.click(); } };
+  var pr=document.createElement('div'); pr.id='web-prog'; pr.hidden=true;
+  pr.innerHTML='<p style="margin:0 0 8px"></p><div class="web-row"><div class="web-track"><i></i></div><b></b></div>';
+  live.after(pr);
+  var pct=0, on=false;
+  function show(text){ pr.querySelector('p').textContent=text; pr.querySelector('i').style.width=pct+'%'; pr.querySelector('.web-row b').textContent=Math.floor(pct)+'%'; }
+  live.addEventListener('click',function(){ setTimeout(function(){ if(/^Sending/.test(msg.textContent)){ on=true; pct=0; pr.hidden=false; show('Uploading your website…'); pr.scrollIntoView({block:'center'}); } },0); });
+  setInterval(function(){
+    var n=new Blob([$('web-html').value,$('web-css').value]).size, p=Math.min(100,n*100/LIMIT);
+    u.querySelector('p').textContent='Website code · '+(n/1024).toFixed(1)+' KB / 10 MB';
+    u.querySelector('i').style.width=(n?Math.max(1,p):0)+'%'; u.querySelector('.web-row b').textContent=Math.ceil(p)+'%';
+    if(!on) return;
+    // the percentage is an estimate until the server answers; it stops at 90
+    if(live.disabled){ pct=Math.min(90,pct+(90-pct)*0.12); show('Uploading your website…'); return; }
+    on=false;
+    var ok=/^Waiting|is live/.test(msg.textContent);
+    if(ok){ pct=100; show('✓ Upload complete'); } else show('Upload failed. See the message below');
+  },400);
+})();
+</script>
+<style>
+#web-box{font-family:Inter,system-ui,sans-serif}
+#web-usage,#web-prog,#web-check,#web-build{background:#0A1A30!important;border:1px solid rgba(255,255,255,.14)!important;border-radius:12px!important;box-shadow:none}
+#web-usage h4{margin:0 0 12px;font-size:15px;letter-spacing:-.01em}
+#web-box .web-track{height:6px}#web-box .web-track i{background:linear-gradient(90deg,#0070F3,#00DFD8)}
+#web-box .web-row b{font:600 12px ui-monospace,monospace;color:#8FA6C4}
+#web-usage p{color:#C9D6E8;font:500 13px Inter,sans-serif}
+#screen-account #web-go,#web-box #web-form>div>button{background:#fff!important;color:#000!important;border:0!important;border-radius:8px!important;font:600 14px Inter,sans-serif!important}
+#web-go::before{content:"";display:inline-block;width:7px;height:7px;margin-right:9px;border:solid #000;border-width:2px 0 0 2px;transform:rotate(45deg)}
+#screen-account #web-create{background:#0A1A30;border:1px solid rgba(255,255,255,.18);border-radius:12px;box-shadow:0 0 0 1px rgba(0,112,243,.25),0 12px 32px rgba(0,112,243,.22)}
+#web-form h3{font-size:18px;letter-spacing:-.02em}
+</style>
+<style>
+#web-usage,#web-prog,#web-check,#web-build{background:rgba(47,128,237,.09)!important;border:1px solid rgba(127,160,200,.3)!important;border-radius:14px!important}
+#web-usage h4,#web-form h3{font-family:Fraunces,serif;font-weight:700;letter-spacing:0}
+#web-usage h4{font-size:18px}
+#web-box .web-track i{background:#2F80ED}
+#screen-account #web-go,#web-box #web-form>div>button{background:#F2B705!important;color:#0B2545!important;border-radius:12px!important;font-weight:800!important}
+#web-go::before{border-color:#0B2545}
+#screen-account #web-create{background:rgba(47,128,237,.09);border:1px solid rgba(127,160,200,.3);border-radius:14px;box-shadow:none}
+#screen-account #web-create b{font-family:Fraunces,serif;color:#F2B705}
+</style>
+<script>
+/* Connect your own storage (backend) */
+(function(){
+  var box=document.getElementById('web-box'); if(!box) return;
+  var d=document.createElement('details'); d.id='web-store';
+  var f=[['endpoint','Endpoint (https://…)'],['region','Region (R2: auto)'],['bucket','Bucket name'],['keyId','Access key ID'],['secret','Secret access key'],['publicUrl','Public URL of the bucket']];
+  d.innerHTML='<summary>Connect your storage</summary><p data-s></p><select name="type"><option value="s3">S3 (R2, AWS, B2, Wasabi)</option><option value="firebase">Firebase</option></select><textarea name="json" rows="5" placeholder="Firebase service account JSON (paste whole file)"></textarea>'+f.map(function(x){return '<input name="'+x[0]+'" placeholder="'+x[1]+'" type="'+(x[0]==='secret'?'password':'text')+'" autocomplete="off" autocapitalize="none" spellcheck="false">'}).join('')+'<button type="button" data-go>Test &amp; Connect</button><button type="button" data-off hidden>Disconnect</button>';
+  var st=document.createElement('style');
+  st.textContent='#web-store{margin-top:14px;padding:14px;border-radius:14px;background:rgba(47,128,237,.09);border:1px solid rgba(127,160,200,.3);color:#fff}#web-store summary{font:700 18px Fraunces,serif}#web-store select,#web-store textarea,#web-store input{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:12px;border-radius:10px;border:1px solid rgba(127,160,200,.4);background:#102F57;color:#fff}#web-store button{width:100%;margin-top:8px;padding:13px;border:0;border-radius:12px;background:#F2B705;color:#0B2545;font-weight:800}#web-store [data-off]{background:#E5484D;color:#fff}#web-store [hidden]{display:none}';
+  document.head.appendChild(st); box.appendChild(d);
+  var say=d.querySelector('[data-s]'), go=d.querySelector('[data-go]'), off=d.querySelector('[data-off]');
+  async function call(method,body){
+    var id=window.fbAuth.auth.currentUser.uid.replace(/^shop_/,'');
+    var r=await fetch('https://api.neshapp.in/partner/site/'+encodeURIComponent(id)+'/storage',{method:method,headers:await window.neshShopHeaders(),body:body,cache:'no-store'});
+    var j=await r.json().catch(function(){return {}});
+    if(!r.ok) throw new Error(j.error||'Not available yet. Try again later'); return j;
+  }
+  function show(j){ say.textContent=j.connected?'✓ Connected'+(j.bucket?': '+j.bucket:''):'Not connected. NESH storage is used'; off.hidden=!j.connected; }
+  d.addEventListener('toggle',function(){ if(d.open) call('GET').then(show).catch(function(e){say.textContent=e.message}); });
+  go.onclick=async function(){
+    var v={}; d.querySelectorAll('input,select,textarea').forEach(function(i){v[i.name]=i.value});
+    go.disabled=true; say.textContent='Testing…';
+    try{ show(await call('POST',JSON.stringify(v))); d.querySelector('[name=secret]').value=''; d.querySelector('[name=json]').value=''; }catch(e){ say.textContent=e.message; }
+    go.disabled=false;
+  };
+  var type=d.querySelector('[name=type]');
+  function fields(){
+    var fb=type.value==='firebase';
+    d.querySelectorAll('input').forEach(function(i){ i.hidden=fb&&i.name!=='bucket'; });
+    d.querySelector('[name=json]').hidden=!fb;
+  }
+  type.onchange=fields; fields();
+  off.onclick=async function(){ try{ show(await call('DELETE')); }catch(e){ say.textContent=e.message; } };
+})();
+</script>
+<script>
+/* Website page: top tabs */
+(function(){
+  var box=document.getElementById('web-box'), use=document.getElementById('web-usage'), store=document.getElementById('web-store');
+  if(!box||!use||!store) return;
+  var st=document.createElement('style');
+  st.textContent='#web-tabs{display:flex;gap:4px;position:sticky;top:0;z-index:5;background:#0B2545;border-bottom:1px solid rgba(127,160,200,.3);margin-bottom:14px}#web-tabs button{flex:1;padding:13px 4px;background:none;border:0;border-bottom:3px solid transparent;color:#8FA6C4;font:700 14px Inter,sans-serif}#web-tabs button.on{color:#fff;border-bottom-color:#F2B705}#web-box[data-tab=upload]>#web-usage,#web-box[data-tab=upload]>#web-store,#web-box[data-tab=usage]>:not(#web-tabs):not(#web-usage),#web-box[data-tab=backend]>:not(#web-tabs):not(#web-store){display:none!important}#web-box>#web-store>summary{pointer-events:none;list-style:none}';
+  document.head.appendChild(st);
+  var bar=document.createElement('div'); bar.id='web-tabs';
+  function go(tab){
+    box.dataset.tab=tab;
+    bar.querySelectorAll('button').forEach(function(b){ b.className=b.dataset.t===tab?'on':''; });
+    if(tab==='backend') store.open=true;
+  }
+  [['upload','Upload'],['usage','Usage'],['backend','Backend']].forEach(function(t){
+    var b=document.createElement('button'); b.type='button'; b.dataset.t=t[0]; b.textContent=t[1]; b.onclick=function(){go(t[0])}; bar.appendChild(b);
+  });
+  box.insertBefore(bar,box.firstChild); box.appendChild(use);
+  use.querySelector('#web-go').addEventListener('click',function(){ go('upload'); var c=document.getElementById('web-create'); if(document.getElementById('web-form').hidden) c.click(); });
+  go('upload');
 })();
 </script>
 </body>
